@@ -26,6 +26,7 @@ import {
   getPayrollDateRange,
 } from "@/lib/payroll-admin";
 import { ensureContractReturnTable } from "@/lib/contract-returns";
+import { ensureEmployeeSchemaSupport } from "@/lib/employees";
 
 type PenjahitPayrollRow = RowDataPacket & {
   payroll_id: number;
@@ -40,6 +41,8 @@ type PenjahitPayrollRow = RowDataPacket & {
   no_rekening: string | null;
   status_kepegawaian: string | null;
   tipe_payroll_penjahit: "mingguan" | "bulanan" | null;
+  raw_cuti_hamil: number | null;
+  cuti_hamil_mulai: string | null;
   gaji_pokok: string;
   hari_kerja: number;
   total_masuk: number;
@@ -186,7 +189,7 @@ export async function getPenjahitSheet(period?: {
   month?: number;
   year?: number;
 }): Promise<PenjahitPayrollSummarySheet | null> {
-  await Promise.all([ensurePayrollSupportTables(), ensureLoanSupportTables(), ensureContractReturnTable()]);
+  await Promise.all([ensurePayrollSupportTables(), ensureLoanSupportTables(), ensureContractReturnTable(), ensureEmployeeSchemaSupport()]);
   // Bersihkan jadwal potongan_kontrak yang tidak eligible / di luar window kontrak (stale),
   // agar potongan kontrak penjahit konsisten dengan modul Potongan Kontrak.
   try {
@@ -232,6 +235,8 @@ export async function getPenjahitSheet(period?: {
         k.id AS employee_id,
         k.nama, k.jabatan, k.divisi, k.sub_divisi, k.pembagian_rekapan, k.departemen,
         k.bank, k.no_rekening, k.status_kepegawaian, k.tipe_payroll_penjahit,
+        k.cuti_hamil AS raw_cuti_hamil,
+        DATE_FORMAT(k.cuti_hamil_mulai, '%Y-%m-%d') AS cuti_hamil_mulai,
         p.gaji_pokok, p.hari_kerja, p.total_masuk, p.total_lembur_jam,
         p.total_terlambat, p.total_setengah_hari, p.tunjangan_jabatan,
         p.potongan_kontrak, p.potongan_pinjaman,
@@ -472,6 +477,24 @@ export async function getPenjahitSheet(period?: {
     const telat = att?.late_count ?? 0;
     const lemburJam = row.raw_override_lembur !== null ? toNum(row.raw_override_lembur) : (overtimeMap.get(row.employee_id) ?? 0);
 
+    // Cuti Hamil (centang Data Karyawan + tanggal mulai): gaji = gaji pokok harian × hari kerja
+    // cuti (maks 25 hari kerja), komponen & potongan lain = 0. Sama dengan Summary Payroll utama.
+    const cutiHamilFlag = Number(row.raw_cuti_hamil ?? 0) === 1;
+    const cutiHamilMulaiSql = row.cuti_hamil_mulai ?? null; // 'YYYY-MM-DD' | null
+    const cutiHamilActive =
+      cutiHamilFlag && (!cutiHamilMulaiSql || cutiHamilMulaiSql <= range.endSql);
+    let chDays = 25;
+    if (cutiHamilActive) {
+      const leaveStartSql =
+        cutiHamilMulaiSql && cutiHamilMulaiSql > range.startSql ? cutiHamilMulaiSql : range.startSql;
+      const [ly, lm, ld] = leaveStartSql.split("-").map(Number);
+      const leaveStartDate = new Date(ly, lm - 1, ld);
+      const leaveWorkDays =
+        leaveStartDate <= range.end ? countPeriodWorkDays(leaveStartDate, range.end) : 0;
+      const workedBeforeLeave = masuk + (att?.holiday_count ?? 0) + setengahHari;
+      chDays = Math.min(25, workedBeforeLeave + leaveWorkDays);
+    }
+
     const alfa = att?.alfa_count ?? 0;
     // Setengah hari: gaji pokok dihitung 1 hari penuh, lalu dipotong 1/2 hari
     // via potonganSetengahHari → bersih = 1/2 hari (bukan dobel potong).
@@ -537,7 +560,7 @@ export async function getPenjahitSheet(period?: {
       pencairan = { minggu1, minggu2, minggu3, minggu4 };
     }
 
-    return {
+    const computed: PenjahitComputedRow = {
       payrollId: row.payroll_id,
       employeeId: row.employee_id,
       nama: row.nama,
@@ -600,6 +623,35 @@ export async function getPenjahitSheet(period?: {
       inputOverrideDenda,
       inputOverrideKerajinan,
     };
+
+    // CUTI HAMIL: hanya gaji pokok harian × chDays; komponen & potongan lain = 0.
+    // Pencairan jadi lump (pembayaran tunggal, seperti bulanan) agar tak terbagi mingguan.
+    if (cutiHamilActive) {
+      const chPay = gajiPokokPerHari * chDays;
+      computed.totalGajiPokok = chPay;
+      computed.tunjanganJabatan = 0;
+      computed.uangAbsensiTotal = 0;
+      computed.uangKerajinanNominal = 0;
+      computed.kerajinanEarned = 0;
+      computed.bpjs = 0;
+      computed.bonusPerforma = 0;
+      computed.lemburJam = 0;
+      computed.bonusLembur = 0;
+      computed.potonganSetengahHari = 0;
+      computed.potonganTelat = 0;
+      computed.potonganDenda = 0;
+      computed.potonganKontrak = 0;
+      computed.potonganPinjaman = 0;
+      computed.potonganLainLain = 0;
+      computed.cicilanPerMinggu = 0;
+      computed.contractReturn = 0;
+      computed.totalGajiSebelumPotongan = chPay;
+      computed.totalGaji = chPay;
+      computed.penerimaanBersih = chPay;
+      computed.pencairan = null;
+    }
+
+    return computed;
   });
 
   return { periodMonth, periodYear, periodLabel, rangeLabel, rows: computedRows };
