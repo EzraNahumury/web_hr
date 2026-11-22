@@ -53,6 +53,8 @@ type FormState = {
   penjahitPayrollType: "mingguan" | "bulanan" | "";
   csType: "selling" | "order" | "grosir" | "marketplace" | "";
   bonusGroup: "ava" | "ayres" | "operasional" | "";
+  cutiHamil: boolean;
+  cutiHamilMulai: string;
   freelanceTipePayroll: "jam" | "pengerjaan" | "custom_pengerjaan" | "harian" | "";
 };
 
@@ -77,6 +79,8 @@ const emptyForm: FormState = {
   penjahitPayrollType: "",
   csType: "",
   bonusGroup: "",
+  cutiHamil: false,
+  cutiHamilMulai: "",
   freelanceTipePayroll: "",
 };
 
@@ -212,6 +216,8 @@ function toFormState(employee: EmployeeListItem): FormState {
     penjahitPayrollType: employee.penjahitPayrollType ?? "",
     csType: employee.csType ?? "",
     bonusGroup: employee.bonusGroup ?? "",
+    cutiHamil: employee.cutiHamil ?? false,
+    cutiHamilMulai: employee.cutiHamilMulai ?? "",
     freelanceTipePayroll: employee.freelanceTipePayroll ?? "",
   };
 }
@@ -466,6 +472,8 @@ export default function AdminEmployeesManager({ initialEmployees, lookups, stats
         penjahitPayrollType: form.penjahitPayrollType || null,
         csType: form.csType || null,
         bonusGroup: form.bonusGroup || null,
+        cutiHamil: form.cutiHamil,
+        cutiHamilMulai: form.cutiHamil ? (form.cutiHamilMulai || null) : null,
         freelanceTipePayroll: form.freelanceTipePayroll || null,
       };
 
@@ -540,6 +548,9 @@ export default function AdminEmployeesManager({ initialEmployees, lookups, stats
         : []),
       ...(viewingEmployee.subDivision?.toLowerCase() === "customer service" && viewingEmployee.csType
         ? [{ label: "Tipe CS", value: { selling: "CS Selling", order: "CS Order", grosir: "CS Grosir", marketplace: "CS Marketplace" }[viewingEmployee.csType] }]
+        : []),
+      ...(viewingEmployee.cutiHamil
+        ? [{ label: "Cuti Hamil", value: viewingEmployee.cutiHamilMulai ? `Aktif (mulai ${viewingEmployee.cutiHamilMulai})` : "Aktif" }]
         : []),
     ]
     : [];
@@ -752,6 +763,33 @@ export default function AdminEmployeesManager({ initialEmployees, lookups, stats
               </div>
               <Field label="Pembebanan"><select value={form.costAllocation} onChange={(event) => updateField("costAllocation", event.target.value)} className={selectClassName}><option value="">Pilih pembebanan</option>{lookups.costAllocations.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></Field>
               <Field label="Golongan Bonus"><select value={form.bonusGroup} onChange={(event) => updateField("bonusGroup", event.target.value as FormState["bonusGroup"])} className={selectClassName}><option value="">Pilih golongan bonus</option><option value="ava">AVA Sportivo</option><option value="ayres">Ayres</option><option value="operasional">Operasional (gabungan)</option></select></Field>
+            </div>
+
+            <div className="rounded-[18px] border border-[#ead7ce] bg-[#fff8f5] px-5 py-4">
+              <label className="flex cursor-pointer items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={form.cutiHamil}
+                  onChange={(event) => updateField("cutiHamil", event.target.checked)}
+                  className="h-4 w-4 accent-[#8f1d22]"
+                />
+                <span className="text-sm font-semibold text-[#2d1b18]">Cuti Hamil</span>
+                <span className="text-xs text-[#a16f63]">(otomatis ke Summary Payroll: gaji pokok harian × hari kerja cuti, maks 25 hari)</span>
+              </label>
+              {form.cutiHamil ? (
+                <div className="mt-3 max-w-xs">
+                  <label className="mb-1.5 block text-[13px] font-semibold text-[#6f5a54]">Mulai Cuti Hamil</label>
+                  <input
+                    type="date"
+                    value={form.cutiHamilMulai}
+                    onChange={(event) => updateField("cutiHamilMulai", event.target.value)}
+                    className={inputClassName}
+                  />
+                  <p className="mt-1.5 text-xs text-[#a16f63]">
+                    Dihitung dari tanggal mulai sampai tgl 25 (cut off). Mulai tgl 7 → hari kerja 7–25. Kosong = 25 hari penuh.
+                  </p>
+                </div>
+              ) : null}
             </div>
 
             {form.subDivision.toLowerCase() === "penjahit" ? (

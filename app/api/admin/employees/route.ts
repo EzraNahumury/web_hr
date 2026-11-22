@@ -145,6 +145,8 @@ async function validatePayload(body: Record<string, unknown>) {
     )
       ? (body.bonusGroup as "ava" | "ayres" | "operasional")
       : null,
+    cutiHamil: body.cutiHamil === true,
+    cutiHamilMulai: normalizeText(body.cutiHamilMulai),
     freelanceTipePayroll: (["jam", "pengerjaan", "custom_pengerjaan", "harian"] as const).includes(
       body.freelanceTipePayroll as "jam" | "pengerjaan" | "custom_pengerjaan" | "harian",
     )

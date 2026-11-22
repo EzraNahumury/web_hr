@@ -47,6 +47,7 @@ import {
   getApprovedReimbursementRowsForPeriod,
 } from "@/lib/reimbursements";
 import { isSalesNasionalRole } from "@/lib/sales-roles";
+import { ensureEmployeeSchemaSupport } from "@/lib/employees";
 import { RAISE_EFFECTIVE_FROM, PAYROLL_OMZET_BONUS_RATE } from "@/lib/payroll-constants";
 import { ensureContractReturnTable } from "@/lib/contract-returns";
 import { getFreelanceSheet } from "@/lib/payroll-freelance";
@@ -121,6 +122,8 @@ type PayrollSheetBaseRow = RowDataPacket & {
   status_kepegawaian: string | null;
   tanggal_masuk_pertama: string | null;
   kenaikan_tiap_tahun: string | null;
+  raw_cuti_hamil: number | null;
+  cuti_hamil_mulai: string | null;
 };
 
 type OmzetUnitRow = RowDataPacket & {
@@ -359,7 +362,7 @@ export async function getAdminPayrollSummarySheet(period?: {
 }, options?: { placementFilter?: string; excludePlacement?: string }) {
   const placementFilter = options?.placementFilter?.trim();
   const excludePlacement = options?.excludePlacement?.trim();
-  await Promise.all([ensurePayrollSupportTables(), ensureLoanSupportTables(), ensureReimbursementSchema(), ensureContractReturnTable()]);
+  await Promise.all([ensurePayrollSupportTables(), ensureLoanSupportTables(), ensureReimbursementSchema(), ensureContractReturnTable(), ensureEmployeeSchemaSupport()]);
   // Bersihkan jadwal potongan_kontrak tidak eligible / di luar window kontrak (stale) supaya
   // potongan kontrak di summary konsisten dengan modul Potongan Kontrak.
   try {
@@ -475,6 +478,8 @@ export async function getAdminPayrollSummarySheet(period?: {
         k.is_shift,
         k.no_karyawan,
         k.kenaikan_tiap_tahun,
+        k.cuti_hamil AS raw_cuti_hamil,
+        DATE_FORMAT(k.cuti_hamil_mulai, '%Y-%m-%d') AS cuti_hamil_mulai,
         DATE_FORMAT(k.tanggal_masuk_pertama, '%Y-%m-%d') AS tanggal_masuk_pertama,
         DATE_FORMAT(k.tanggal_nonaktif, '%Y-%m-%d') AS tanggal_nonaktif
       FROM payroll p
@@ -789,6 +794,10 @@ export async function getAdminPayrollSummarySheet(period?: {
       if (isAutoAlfaExcludedNip(r.no_karyawan)) continue; // owner & gaji per-kedatangan
       // Karyawan keluar/resign dalam periode ini: tidak di-auto-alfa (hari >= resign = "Keluar").
       if (r.tanggal_nonaktif && r.tanggal_nonaktif <= range.endSql) continue;
+      // Cuti hamil aktif di periode ini: sedang cuti (bukan mangkir) -> jangan auto-alfa.
+      if (Number(r.raw_cuti_hamil ?? 0) === 1 && (!r.cuti_hamil_mulai || r.cuti_hamil_mulai <= range.endSql)) {
+        continue;
+      }
       const alfa = computeAutoAlfaDates({
         periodDays: periodDates,
         today: todayIso,
@@ -1181,8 +1190,33 @@ export async function getAdminPayrollSummarySheet(period?: {
     const travelReimbursement = isFreelance ? 0 : (isSalesNasional ? (reimbursementMap.get(row.employee_id) ?? 0) : 0);
     const holidayDays = attendance.holiday;
     const alfaCount = attendance.alfa + (autoAlfaByEmp.get(row.employee_id) ?? 0);
-    // Cuti Hamil: hanya insentif kehadiran × 25 hari; komponen & potongan lain di-nol-kan.
-    const isCutiHamil = !isFreelance && attendance.cutiHamil > 0;
+    // Cuti Hamil: hanya insentif kehadiran (gaji pokok/hari) × hari kerja cuti; komponen &
+    // potongan lain di-nol-kan. Dipicu oleh centang "Cuti Hamil" di Data Karyawan (+ tanggal
+    // mulai) ATAU kode absensi CH (perilaku lama).
+    const cutiHamilFlag = Number(row.raw_cuti_hamil ?? 0) === 1;
+    const cutiHamilMulaiSql = row.cuti_hamil_mulai ?? null; // 'YYYY-MM-DD' | null
+    // Aktif bila dicentang DAN (tanpa tanggal mulai) ATAU (tanggal mulai <= tgl 25 / akhir periode).
+    const cutiHamilActive =
+      !isFreelance && cutiHamilFlag && (!cutiHamilMulaiSql || cutiHamilMulaiSql <= range.endSql);
+    const isCutiHamil = !isFreelance && (cutiHamilActive || attendance.cutiHamil > 0);
+    // Jumlah "hari kerja" cuti hamil untuk periode ini (maks 25).
+    // - Centang Data Karyawan: hitung hari kerja (Senin–Sabtu) dari tanggal mulai cuti (atau awal
+    //   periode bila cuti mulai lebih awal) sampai tgl 25 (akhir periode), DITAMBAH hari kerja yang
+    //   BENAR-BENAR masuk sebelum cuti mulai. Dibatasi maks 25.
+    //   Contoh: mulai cuti tgl 7 → hari kerja 7..25 (+ hari masuk 26..6), cap 25.
+    //   Bulan penuh (cuti mulai di periode sebelumnya) → 25. Tanpa tanggal mulai → 25 penuh.
+    // - Hanya kode absensi CH (tanpa centang): tetap 25 (perilaku lama).
+    let chDays = 25;
+    if (cutiHamilActive) {
+      const leaveStartSql =
+        cutiHamilMulaiSql && cutiHamilMulaiSql > range.startSql ? cutiHamilMulaiSql : range.startSql;
+      const [ly, lm, ld] = leaveStartSql.split("-").map(Number);
+      const leaveStartDate = new Date(ly, lm - 1, ld);
+      const leaveWorkDays =
+        leaveStartDate <= range.end ? countPeriodWorkDays(leaveStartDate, range.end) : 0;
+      const workedBeforeLeave = presentDays + attendance.holiday + halfDayCount;
+      chDays = Math.min(25, workedBeforeLeave + leaveWorkDays);
+    }
     const isNewEmployee =
       !!row.tanggal_masuk_pertama &&
       row.tanggal_masuk_pertama >= range.startSql &&
@@ -1393,10 +1427,10 @@ export async function getAdminPayrollSummarySheet(period?: {
       inputUpdatedAt: row.raw_input_updated_at ?? null,
     };
 
-    // CUTI HAMIL: hanya insentif kehadiran (gaji pokok/hari) × 25 hari. Semua komponen &
-    // potongan lain = 0. Take Home Pay = base × 25.
+    // CUTI HAMIL: hanya insentif kehadiran (gaji pokok/hari) × hari kerja cuti (chDays, maks 25).
+    // Semua komponen & potongan lain = 0. Take Home Pay = base × chDays.
     if (isCutiHamil) {
-      const chPay = dailyBaseSalary * 25;
+      const chPay = dailyBaseSalary * chDays;
       mapped.totalBaseSalary = chPay;
       mapped.positionAllowance = 0;
       mapped.mealAllowance = 0;

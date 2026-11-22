@@ -42,6 +42,8 @@ export type EmployeeListItem = {
   penjahitPayrollType: "mingguan" | "bulanan" | null;
   csType: "selling" | "order" | "grosir" | "marketplace" | null;
   bonusGroup: "ava" | "ayres" | "operasional" | null;
+  cutiHamil: boolean;
+  cutiHamilMulai: string | null;
   freelanceTipePayroll: "jam" | "pengerjaan" | "custom_pengerjaan" | "harian" | null;
   isShift: boolean;
   createdAt: string;
@@ -213,6 +215,8 @@ export type EmployeePayload = {
   penjahitPayrollType: "mingguan" | "bulanan" | null;
   csType: "selling" | "order" | "grosir" | "marketplace" | null;
   bonusGroup: "ava" | "ayres" | "operasional" | null;
+  cutiHamil: boolean;
+  cutiHamilMulai: string | null;
   freelanceTipePayroll: "jam" | "pengerjaan" | "custom_pengerjaan" | "harian" | null;
   isShift: boolean;
 };
@@ -252,6 +256,8 @@ type EmployeeRow = RowDataPacket & {
   tipe_payroll_penjahit: "mingguan" | "bulanan" | null;
   cs_type: "selling" | "order" | "grosir" | "marketplace" | null;
   bonus_group: "ava" | "ayres" | "operasional" | null;
+  cuti_hamil: number;
+  cuti_hamil_mulai: string | null;
   tipe_freelance: "jam" | "pengerjaan" | "custom_pengerjaan" | "harian" | null;
   penempatan_extra: string | null;
   is_shift: number;
@@ -305,6 +311,8 @@ function mapEmployee(row: EmployeeRow): EmployeeListItem {
     penjahitPayrollType: row.tipe_payroll_penjahit ?? null,
     csType: row.cs_type ?? null,
     bonusGroup: row.bonus_group ?? null,
+    cutiHamil: row.cuti_hamil === 1,
+    cutiHamilMulai: row.cuti_hamil_mulai ?? null,
     freelanceTipePayroll: row.tipe_freelance ?? null,
     isShift: row.is_shift === 1,
     createdAt: row.created_at,
@@ -350,6 +358,8 @@ const employeeSelectQuery = `
     k.tipe_payroll_penjahit,
     k.cs_type,
     k.bonus_group,
+    k.cuti_hamil,
+    DATE_FORMAT(k.cuti_hamil_mulai, '%Y-%m-%d') AS cuti_hamil_mulai,
     k.tipe_freelance,
     u.status_aktif,
     DATE_FORMAT(k.created_at, '%Y-%m-%d %H:%i:%s') AS created_at,
@@ -403,6 +413,14 @@ export async function ensureEmployeeSchemaSupport() {
       // Golongan bonus: AVA / Ayres / Operasional (mengarah ke pembagian Summary Bonus).
       await safeMigrate(
         `ALTER TABLE karyawan ADD COLUMN bonus_group ENUM('ava','ayres','operasional') NULL AFTER cs_type`,
+      );
+      // Cuti Hamil: centang di Data Karyawan + tanggal mulai. Otomatis ke Summary Payroll
+      // (gaji pokok harian × hari kerja cuti, maks 25 hari kerja).
+      await safeMigrate(
+        `ALTER TABLE karyawan ADD COLUMN cuti_hamil TINYINT(1) NOT NULL DEFAULT 0 AFTER bonus_group`,
+      );
+      await safeMigrate(
+        `ALTER TABLE karyawan ADD COLUMN cuti_hamil_mulai DATE NULL DEFAULT NULL AFTER cuti_hamil`,
       );
       await safeMigrate(
         `ALTER TABLE karyawan ADD COLUMN tipe_payroll_penjahit ENUM('mingguan','bulanan') NULL AFTER jabatan`,
@@ -780,8 +798,10 @@ export async function insertEmployee(payload: EmployeePayload) {
           tipe_freelance,
           is_shift,
           cs_type,
-          bonus_group
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'nonaktif' THEN CURDATE() ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          bonus_group,
+          cuti_hamil,
+          cuti_hamil_mulai
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'nonaktif' THEN CURDATE() ELSE NULL END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         userId,
@@ -820,6 +840,8 @@ export async function insertEmployee(payload: EmployeePayload) {
         payload.isShift ? 1 : 0,
         payload.csType ?? null,
         payload.bonusGroup ?? null,
+        payload.cutiHamil ? 1 : 0,
+        payload.cutiHamil ? (payload.cutiHamilMulai ?? null) : null,
       ],
     );
 
@@ -968,7 +990,9 @@ export async function updateEmployee(id: number, payload: EmployeePayload) {
           tipe_freelance = ?,
           is_shift = ?,
           cs_type = ?,
-          bonus_group = ?
+          bonus_group = ?,
+          cuti_hamil = ?,
+          cuti_hamil_mulai = ?
         WHERE id = ?
       `,
       [
@@ -1007,6 +1031,8 @@ export async function updateEmployee(id: number, payload: EmployeePayload) {
         payload.isShift ? 1 : 0,
         payload.csType ?? null,
         payload.bonusGroup ?? null,
+        payload.cutiHamil ? 1 : 0,
+        payload.cutiHamil ? (payload.cutiHamilMulai ?? null) : null,
         id,
       ],
     );
