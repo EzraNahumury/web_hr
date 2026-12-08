@@ -16,6 +16,7 @@ import {
 } from "@/lib/payroll-summary";
 import { mapPenjahitRow, mapPartimeRow } from "@/lib/payslip-row";
 import { getFreelanceSlipForEmployee } from "@/lib/payslip-freelance";
+import { getFrozenSlipMapForPeriod } from "@/lib/payroll-snapshot";
 
 type DistributedPeriodRow = RowDataPacket & {
   month: number;
@@ -161,6 +162,14 @@ export default async function EmployeePayslipsPage({
     return sheet?.rows.find((r) => r.employeeId === employee.id) ?? null;
   })();
 
+  // Slip BEKU: bila snapshot (dibekukan saat distribusi) ada untuk periode ini, pakai nilai beku
+  // — bukan hitung ulang live — supaya slip = yang dibayar & tidak berubah lagi.
+  const displayRow: AdminPayrollSummarySheetRow | null = await (async () => {
+    if (!payslipRow || !selectedPeriod || !isSelectedDistributed) return payslipRow;
+    const frozen = await getFrozenSlipMapForPeriod(selectedPeriod.month, selectedPeriod.year);
+    return frozen.get(employee.id) ?? payslipRow;
+  })();
+
   const selectedPeriodLabel = selectedPeriod
     ? formatPeriodLabel(selectedPeriod.month, selectedPeriod.year)
     : "—";
@@ -207,8 +216,8 @@ export default async function EmployeePayslipsPage({
           </div>
         </section>
 
-        {payslipRow && selectedPeriod ? (
-          <PayslipSheet row={payslipRow} periodLabel={selectedPeriodLabel} rangeLabel={rangeLabel} />
+        {displayRow && selectedPeriod ? (
+          <PayslipSheet row={displayRow} periodLabel={selectedPeriodLabel} rangeLabel={rangeLabel} />
         ) : (
           <div className="rounded-[28px] border border-[#ead7ce] bg-white px-6 py-10 text-sm text-[#7a6059]">
             {periods.length === 0

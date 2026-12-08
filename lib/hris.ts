@@ -1407,6 +1407,7 @@ export async function listPayslipDistribution(period?: { month: number; year: nu
 type PendingSlipRow = RowDataPacket & {
   id: number;
   karyawan_id: number;
+  payroll_id: number;
 };
 
 type PendingPayrollRow = RowDataPacket & {
@@ -1453,7 +1454,7 @@ export async function listPendingPayrollsForDistribution(period?: { month: numbe
 
 export async function distributePendingPayslips(adminUserId: number, payrollIds: number[]) {
   if (payrollIds.length === 0) {
-    return { distributed: 0 };
+    return { distributed: 0, payrollIds: [] as number[] };
   }
 
   const connection = await pool.getConnection();
@@ -1478,7 +1479,7 @@ export async function distributePendingPayslips(adminUserId: number, payrollIds:
 
     const [pendingRows] = await connection.query<PendingSlipRow[]>(
       `
-        SELECT sg.id, p.karyawan_id
+        SELECT sg.id, p.karyawan_id, p.id AS payroll_id
         FROM slip_gaji sg
         INNER JOIN payroll p ON p.id = sg.payroll_id
         WHERE sg.status_distribusi = 'draft' AND p.id IN (?)
@@ -1488,7 +1489,7 @@ export async function distributePendingPayslips(adminUserId: number, payrollIds:
 
     if (pendingRows.length === 0) {
       await connection.commit();
-      return { distributed: 0 };
+      return { distributed: 0, payrollIds: [] as number[] };
     }
 
     const ids = pendingRows.map((row) => row.id);
@@ -1512,7 +1513,10 @@ export async function distributePendingPayslips(adminUserId: number, payrollIds:
     );
 
     await connection.commit();
-    return { distributed: pendingRows.length };
+    return {
+      distributed: pendingRows.length,
+      payrollIds: pendingRows.map((row) => row.payroll_id),
+    };
   } catch (error) {
     await connection.rollback();
     throw error;

@@ -15,6 +15,7 @@ import {
   getAdminPayrollSummarySheet,
   type AdminPayrollSummarySheet,
 } from "@/lib/payroll-summary";
+import { getFrozenSlipMapForPeriod } from "@/lib/payroll-snapshot";
 
 function parsePositiveInt(value: string | string[] | undefined) {
   if (typeof value !== "string") {
@@ -135,6 +136,15 @@ export default async function AdminPayslipsPage({
   const fYear = sheet?.periodYear ?? requestedYear ?? active.year;
   // Freelance tidak punya baris payroll -> slip dihitung live, ditambahkan ke daftar builder.
   const freelanceSlips = await getFreelanceSlipsForPeriod(fMonth, fYear);
+
+  // Slip BEKU: ganti baris yang sudah dibekukan (saat distribusi) dengan nilai beku, agar
+  // preview admin = slip yang diterima karyawan = yang dibayar (tidak ikut hitung ulang live).
+  if (sheet) {
+    const frozen = await getFrozenSlipMapForPeriod(fMonth, fYear);
+    if (frozen.size > 0) {
+      sheet.rows = sheet.rows.map((r) => frozen.get(r.employeeId) ?? r);
+    }
+  }
 
   const showBuilder = !!sheet || freelanceSlips.length > 0;
   const range = getPayrollDateRange(fMonth, fYear);

@@ -36,6 +36,11 @@ yarn-error.log*
 # vercel
 .vercel
 
+# data sensitif / PII (ekspor payroll, finance, dsb) - JANGAN commit
+*.xlsx
+*.xls
+*.csv
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

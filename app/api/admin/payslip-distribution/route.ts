@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { getCurrentAdminSession } from "@/lib/auth";
 import { distributePendingPayslips, undoPayslipDistribution } from "@/lib/hris";
+import { freezePayslipSnapshots } from "@/lib/payroll-snapshot";
 
 export async function POST(request: Request) {
   const admin = await getCurrentAdminSession();
@@ -31,6 +32,15 @@ export async function POST(request: Request) {
         message: "Tidak ada slip baru untuk didistribusikan.",
         distributed: 0,
       });
+    }
+
+    // Bekukan slip saat dibagikan: THP + seluruh komponen di-snapshot agar slip yang diterima
+    // karyawan TIDAK berubah lagi walau data lain diubah setelahnya (sesuai yang dibayar).
+    // Best-effort: kegagalan freeze tidak membatalkan distribusi (slip fallback ke hitung live).
+    try {
+      await freezePayslipSnapshots(result.payrollIds);
+    } catch (freezeError) {
+      console.error("Freeze payslip snapshot error", freezeError);
     }
 
     return NextResponse.json({
