@@ -100,6 +100,33 @@ export async function listEligibleApprovers(submitterRole?: string | null): Prom
     WHERE u.role = 'admin' AND u.status_aktif = 1
   `;
 
+  // SPV & Manager: approval lembur/terlambat DIPUSATKAN ke akun admin "avafamily17".
+  // Cocokkan via email (dengan/ tanpa domain) atau nama. Bila akun tak ditemukan, JANGAN
+  // kosongkan dropdown -> fallback ke perilaku lama (role-based) di bawah.
+  if (isManagerSubmitter || isSpvSubmitter) {
+    const [avaRows] = await pool.query<ApproverRow[]>(
+      `
+        SELECT u.id AS user_id, u.nama, 'Admin' AS role, 'admin' AS source
+        FROM users u
+        WHERE u.role = 'admin' AND u.status_aktif = 1
+          AND (
+            LOWER(u.email) = 'avafamily17'
+            OR LOWER(u.email) LIKE 'avafamily17@%'
+            OR LOWER(u.nama) = 'avafamily17'
+          )
+        ORDER BY nama ASC
+      `,
+    );
+    if (avaRows.length > 0) {
+      return avaRows.map((row) => ({
+        userId: row.user_id,
+        name: row.nama,
+        role: row.role,
+        source: row.source,
+      }));
+    }
+  }
+
   if (isManagerSubmitter) {
     // Manager hanya ke Admin
     const [rows] = await pool.query<ApproverRow[]>(`${adminSelect} ORDER BY nama ASC`);
