@@ -2,29 +2,33 @@ import type { RowDataPacket } from "mysql2";
 
 import { pool } from "@/lib/db";
 
-const OLLAMA_HOST = (process.env.OLLAMA_HOST ?? "https://ollama.com").replace(/\/+$/, "");
-const OLLAMA_KEY = process.env.OLLAMA_KEY ?? "";
-const OLLAMA_MODEL = process.env.OLLAMA_MODEL ?? "gpt-oss:120b-cloud";
+// OpenRouter (OpenAI-compatible chat completions). BASE_URL default sudah termasuk /api/v1.
+const OPENROUTER_BASE_URL = (process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1").replace(
+  /\/+$/,
+  "",
+);
+const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY ?? "";
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? "nvidia/nemotron-3-ultra-550b-a55b:free";
 
 export type HrAgentMessage = {
   role: "user" | "assistant";
   content: string;
 };
 
-type OllamaToolCall = {
-  id?: string;
+type ChatToolCall = {
+  id: string;
+  type?: "function";
   function: {
     name: string;
-    arguments: Record<string, unknown> | string;
+    arguments: string;
   };
 };
 
-type OllamaMessage = {
+type ChatMessage = {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
-  thinking?: string;
-  tool_calls?: OllamaToolCall[];
-  tool_name?: string;
+  tool_calls?: ChatToolCall[];
+  tool_call_id?: string;
 };
 
 // ── Schema introspection (cached, akurat mengikuti DB live) ──────────────────
@@ -144,7 +148,7 @@ async function runReadonlySql(rawSql: string): Promise<string> {
   }
 }
 
-// ── Ollama chat ──────────────────────────────────────────────────────────────
+// ── OpenRouter chat ──────────────────────────────────────────────────────────
 
 const TOOLS = [
   {
@@ -196,51 +200,54 @@ SKEMA DATABASE (tabel(kolom tipe, ...)):
 ${schema}`;
 }
 
-async function callOllama(messages: OllamaMessage[]): Promise<OllamaMessage> {
-  const response = await fetch(`${OLLAMA_HOST}/api/chat`, {
+async function callOpenRouter(messages: ChatMessage[]): Promise<ChatMessage> {
+  const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...(OLLAMA_KEY ? { Authorization: `Bearer ${OLLAMA_KEY}` } : {}),
+      Authorization: `Bearer ${OPENROUTER_KEY}`,
     },
     body: JSON.stringify({
-      model: OLLAMA_MODEL,
+      model: OPENROUTER_MODEL,
       stream: false,
-      // Matikan reasoning panjang agar respons jauh lebih cepat (hindari timeout proxy).
-      think: false,
+      temperature: 0,
       messages,
       tools: TOOLS,
-      options: { temperature: 0 },
     }),
   });
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(`Ollama error ${response.status}: ${text.slice(0, 300)}`);
+    throw new Error(`OpenRouter error ${response.status}: ${text.slice(0, 300)}`);
   }
 
-  const data = (await response.json()) as { message?: OllamaMessage };
-  if (!data.message) {
-    throw new Error("Respon Ollama tidak valid.");
+  const data = (await response.json()) as {
+    choices?: { message?: ChatMessage }[];
+    error?: { message?: string };
+  };
+  const message = data.choices?.[0]?.message;
+  if (!message) {
+    const errMsg = data.error?.message ? `: ${data.error.message}` : "";
+    throw new Error(`Respon OpenRouter tidak valid${errMsg}`);
   }
-  return data.message;
+  return message;
 }
 
 const MAX_TOOL_ITERATIONS = 4;
 
 export async function chatWithHrAgent(history: HrAgentMessage[]): Promise<string> {
-  if (!OLLAMA_KEY) {
-    throw new Error("OLLAMA_KEY belum di-set di environment server.");
+  if (!OPENROUTER_KEY) {
+    throw new Error("OPENROUTER_API_KEY belum di-set di environment server.");
   }
 
   const schema = await getDatabaseSchema();
-  const messages: OllamaMessage[] = [
+  const messages: ChatMessage[] = [
     { role: "system", content: buildSystemPrompt(schema) },
     ...history.map((m) => ({ role: m.role, content: m.content })),
   ];
 
   for (let i = 0; i < MAX_TOOL_ITERATIONS; i++) {
-    const message = await callOllama(messages);
+    const message = await callOpenRouter(messages);
     const toolCalls = message.tool_calls ?? [];
 
     if (toolCalls.length === 0) {
@@ -267,14 +274,14 @@ export async function chatWithHrAgent(history: HrAgentMessage[]): Promise<string
 
       messages.push({
         role: "tool",
-        tool_name: call.function.name,
+        tool_call_id: call.id,
         content: result,
       });
     }
   }
 
   // Iterasi habis — minta jawaban final tanpa tool.
-  const finalMessage = await callOllama([
+  const finalMessage = await callOpenRouter([
     ...messages,
     {
       role: "user",
