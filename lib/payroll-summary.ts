@@ -48,7 +48,7 @@ import {
 } from "@/lib/reimbursements";
 import { isSalesNasionalRole } from "@/lib/sales-roles";
 import { ensureEmployeeSchemaSupport } from "@/lib/employees";
-import { RAISE_EFFECTIVE_FROM, PAYROLL_OMZET_BONUS_RATE, LEMBUR_SHIFT_BONUS_HOURS, LEMBUR_CHECKIN_MAX, LEMBUR_CHECKOUT_MIN } from "@/lib/payroll-constants";
+import { RAISE_EFFECTIVE_FROM, PAYROLL_OMZET_BONUS_RATE, LEMBUR_CHECKOUT_MIN, LEMBUR_HOURS_SQL } from "@/lib/payroll-constants";
 import { ensureContractReturnTable } from "@/lib/contract-returns";
 import { getFreelanceSheet } from "@/lib/payroll-freelance";
 
@@ -578,14 +578,17 @@ export async function getAdminPayrollSummarySheet(period?: {
         SELECT
           a.karyawan_id AS employee_id,
           DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
-          ${LEMBUR_SHIFT_BONUS_HOURS} AS total_jam
+          ${LEMBUR_HOURS_SQL} AS total_jam
         FROM absensi a
+        INNER JOIN jadwal_karyawan j
+          ON j.karyawan_id = a.karyawan_id
+          AND j.tanggal = a.tanggal
+          AND j.shift = 'lembur'
         WHERE a.karyawan_id IN (${placeholders})
           AND a.tanggal BETWEEN ? AND ?
           AND a.status_absensi = 'hadir'
           AND a.jam_masuk IS NOT NULL
           AND a.jam_pulang IS NOT NULL
-          AND TIME(a.jam_masuk) <= '${LEMBUR_CHECKIN_MAX}'
           AND TIME(a.jam_pulang) >= '${LEMBUR_CHECKOUT_MIN}'
         GROUP BY a.karyawan_id, a.tanggal
       `,
@@ -944,11 +947,12 @@ export async function getAdminPayrollSummarySheet(period?: {
   }
 
   // Lembur punya DUA sumber: (1) tabel `lembur` (pengajuan yang di-approve, jam eksplisit) dan
-  // (2) hari lembur yang dideteksi dari POLA JAM ABSENSI AKTUAL (check-in <= 10:30 DAN check-out
-  // >= 19:30, lihat payroll-constants) = FLAT 2 jam/hari. Sumber #2 TIDAK memakai label shift
-  // (jadwal.shift / absensi.shift) karena terbukti tak reliable (bisa diedit, kosong saat input admin);
-  // jam masuk & pulang yang tercatat = sinyal yang pasti benar. Pola ini unik untuk shift lembur
-  // 10:00-21:00 → pagi/siang/libur tidak lolos, jadi tak ada "lembur hantu".
+  // (2) hari lembur dari JADWAL: jadwal_karyawan.shift='lembur' (siapa yang dijadwalkan lembur).
+  // Sumber #2 hanya dihitung bila karyawan HADIR dan PULANG malam (>= LEMBUR_CHECKOUT_MIN) agar
+  // tidak ada "lembur hantu" (dijadwalkan lembur tapi nyatanya masuk pagi/pulang sore). Karyawan
+  // yang TIDAK dijadwalkan lembur (mis. Manager pagi yang kebetulan datang pagi & pulang malam)
+  // otomatis TIDAK dapat lembur karena jadwalnya bukan 'lembur'. NILAI per hari = 2 jam dikurangi
+  // keterlambatan (LEMBUR_HOURS_SQL): tepat waktu 2 jam, telat 30 mnt 1,5 jam, telat >= 2 jam 0.
   // Keduanya bisa terisi untuk tanggal yang SAMA (satu lembur diinput dua cara) sehingga dulu DOBEL
   // karena langsung dijumlah. Dedupe per (karyawan, tanggal): untuk tanggal yang sama ambil nilai
   // TERBESAR dari kedua sumber; tanggal berbeda tetap dijumlahkan normal. (Keputusan user 28 Des 2026.)

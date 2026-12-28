@@ -1,23 +1,38 @@
 export const PAYROLL_OMZET_BONUS_RATE = 0.007;
 
-// Lembur dari jadwal = FLAT per hari, bukan dari selisih jam absen.
-// Keputusan user 28 Des 2026: "shift lembur = tambahan 2 jam saja".
-export const LEMBUR_SHIFT_BONUS_HOURS = 2;
-
-// Deteksi "hari lembur" dari POLA JAM ABSENSI AKTUAL, bukan dari label shift.
-// Alasan: label shift (jadwal_karyawan.shift & absensi.shift) terbukti tidak reliable —
-// bisa diedit belakangan, bisa kosong saat absensi di-input admin, dan window check-in bisa
-// tumpang-tindih antar shift. Yang PASTI benar = jam masuk & jam pulang yang tercatat.
-// Shift lembur jamnya 10:00–21:00. Pola ini UNIK: hanya lembur yang masuk pagi-menjelang-siang
-// DAN pulang malam. Shift lain tidak mungkin lolos dua syarat sekaligus:
-//   - pagi (08:30–16:30): pulang <= 17:30  -> gagal syarat pulang.
-//   - siang (12:00–21:00): masuk >= 11:45  -> gagal syarat masuk.
-//   - jne/ayres: masuk siang/sore          -> gagal syarat masuk.
-// Ambang diberi margin dari jam shift lembur: masuk <= 10:30 DAN pulang >= 19:30.
-// Tiap hari (hadir) yang lolos = +2 jam lembur (LEMBUR_SHIFT_BONUS_HOURS), apa pun durasinya.
-// Lembur variabel/lebih panjang tetap lewat pengajuan lembur (jam eksplisit).
-export const LEMBUR_CHECKIN_MAX = "10:30:00";
+// ===================== LEMBUR (overtime) =====================
+// SIAPA yang dapat lembur ditentukan dari JADWAL: jadwal_karyawan.shift = 'lembur'
+// (yang di-set admin di bagan "set jadwal"). Ini sumber kebenaran "siapa dijadwalkan lembur".
+// Karyawan yang TIDAK dijadwalkan lembur (mis. Manager shift pagi yang kebetulan datang pagi
+// dan pulang malam) TIDAK dapat lembur — walau pola jamnya mirip lembur.
+//
+// Supaya tidak ada "lembur hantu" saat jadwal di-set lembur TAPI karyawan ternyata tidak
+// menjalani lembur (mis. jadwal lembur tapi masuk pagi lalu pulang sore, atau masuk siang),
+// hari lembur hanya dihitung bila karyawan benar-benar:
+//   - HADIR, dan
+//   - PULANG malam (jam pulang >= LEMBUR_CHECKOUT_MIN). Pulang sore (<=17:30) -> tidak dihitung.
+// Karyawan yang datang siang (telat >= 2 jam) otomatis bernilai 0 lewat rumus di bawah.
 export const LEMBUR_CHECKOUT_MIN = "19:30:00";
+
+// NILAI lembur per hari = BASE 2 jam DIKURANGI keterlambatan (handling telat).
+// Shift lembur mulai 10:00 = LEMBUR_START_MIN menit sejak 00:00. Telat = menit jam masuk
+// setelah 10:00. Telat dibulatkan NAIK ke kelipatan 30 menit (LEMBUR_LATE_ROUND_MIN).
+//   jam_lembur_hari = max(0, (LEMBUR_SHIFT_BONUS_HOURS*60) - telat_bulat) / 60
+// Contoh: tepat waktu -> 2 jam; telat 30 mnt -> 1,5 jam; telat 1 jam -> 1 jam; telat >= 2 jam -> 0.
+// (Keputusan user 28 Des 2026: lembur = 2 jam - telat, dibulatkan 30 menit.)
+// Lembur variabel / lebih panjang tetap lewat pengajuan lembur (jam eksplisit, sumber #1).
+export const LEMBUR_SHIFT_BONUS_HOURS = 2;
+export const LEMBUR_START_MIN = 600; // 10:00 dalam menit sejak 00:00
+export const LEMBUR_LATE_ROUND_MIN = 30;
+
+// Ekspresi SQL (MySQL) untuk nilai lembur 1 hari dari absensi `a`, dipakai dengan
+// GROUP BY (karyawan, tanggal). MIN(a.jam_masuk) = check-in paling awal hari itu.
+// Hasil dalam JAM (bisa pecahan 0,5).
+export const LEMBUR_HOURS_SQL = `GREATEST(0, ${LEMBUR_SHIFT_BONUS_HOURS} * 60 - CEILING(GREATEST(0, (HOUR(MIN(a.jam_masuk)) * 60 + MINUTE(MIN(a.jam_masuk))) - ${LEMBUR_START_MIN}) / ${LEMBUR_LATE_ROUND_MIN}) * ${LEMBUR_LATE_ROUND_MIN}) / 60`;
+
+// Varian untuk query single-karyawan (save-path) yang GROUP BY tanggal saja — sama saja,
+// MIN tetap aman untuk ONLY_FULL_GROUP_BY.
+export const LEMBUR_HOURS_SQL_SINGLE = LEMBUR_HOURS_SQL;
 
 // Program kenaikan gaji tahunan (Insentif Kehadiran & Gaji Kontrak) EFEKTIF sejak 1 Juni 2026.
 // Setiap karyawan naik +1 tingkat pada ANNIVERSARY-nya (bulan & tanggal masuk pertama), TAPI

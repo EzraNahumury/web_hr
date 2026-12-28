@@ -9,7 +9,7 @@ import {
 } from "@/lib/loans";
 import { ensureReimbursementSchema } from "@/lib/reimbursements";
 import { isSalesNasionalRole } from "@/lib/sales-roles";
-import { PAYROLL_OMZET_BONUS_RATE, LEMBUR_SHIFT_BONUS_HOURS, LEMBUR_CHECKIN_MAX, LEMBUR_CHECKOUT_MIN } from "@/lib/payroll-constants";
+import { PAYROLL_OMZET_BONUS_RATE, LEMBUR_CHECKOUT_MIN, LEMBUR_HOURS_SQL } from "@/lib/payroll-constants";
 
 type PayrollEmployeeOptionRow = RowDataPacket & {
   employee_id: number;
@@ -1107,9 +1107,9 @@ export async function upsertPayrollFromForm(payload: PayrollFormPayload, period?
     };
 
     // Lembur snapshot HARUS sama dengan perhitungan live di payroll-summary.ts: dua sumber —
-    // (1) pengajuan lembur yang di-approve (jam eksplisit), (2) hari lembur dari POLA JAM ABSENSI
-    // (check-in <= 10:30 DAN check-out >= 19:30, lihat payroll-constants) = FLAT 2 jam/hari.
-    // Sumber #2 TIDAK memakai label shift (tak reliable) — jam masuk/pulang yang pasti benar.
+    // (1) pengajuan lembur yang di-approve (jam eksplisit), (2) hari lembur dari JADWAL
+    // (jadwal_karyawan.shift='lembur') yang karyawannya HADIR dan PULANG malam (>= LEMBUR_CHECKOUT_MIN).
+    // NILAI per hari = 2 jam dikurangi telat (LEMBUR_HOURS_SQL). Yang tak dijadwalkan lembur -> 0.
     // Dedupe per tanggal: tanggal sama ambil TERBESAR dari kedua sumber (hindari dobel bila satu
     // lembur diinput dua cara); tanggal berbeda dijumlah.
     const [[lemburApprovedRows], [absensiLemburRows]] = await Promise.all([
@@ -1127,14 +1127,15 @@ export async function upsertPayrollFromForm(payload: PayrollFormPayload, period?
       connection.query<(RowDataPacket & { tanggal_iso: string; total_jam: string | null })[]>(
         `
           SELECT DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
-                 ${LEMBUR_SHIFT_BONUS_HOURS} AS total_jam
+                 ${LEMBUR_HOURS_SQL} AS total_jam
           FROM absensi a
+          INNER JOIN jadwal_karyawan j
+            ON j.karyawan_id = a.karyawan_id AND j.tanggal = a.tanggal AND j.shift = 'lembur'
           WHERE a.karyawan_id = ?
             AND a.tanggal BETWEEN ? AND ?
             AND a.status_absensi = 'hadir'
             AND a.jam_masuk IS NOT NULL
             AND a.jam_pulang IS NOT NULL
-            AND TIME(a.jam_masuk) <= '${LEMBUR_CHECKIN_MAX}'
             AND TIME(a.jam_pulang) >= '${LEMBUR_CHECKOUT_MIN}'
           GROUP BY a.tanggal
         `,

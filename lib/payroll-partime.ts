@@ -6,7 +6,7 @@ import {
   isHalfDayByTime,
   isHalfDayRuleActive,
 } from "@/lib/attendance";
-import { LEMBUR_SHIFT_BONUS_HOURS, LEMBUR_CHECKIN_MAX, LEMBUR_CHECKOUT_MIN } from "@/lib/payroll-constants";
+import { LEMBUR_CHECKOUT_MIN, LEMBUR_HOURS_SQL } from "@/lib/payroll-constants";
 import {
   ensurePayrollPeriodCloned,
   ensurePayrollSupportTables,
@@ -215,9 +215,9 @@ export async function getPartimeSheet(period?: {
     [...employeeIds, range.startSql, range.endSql],
   );
 
-  // Lembur: SAMA PERSIS payroll utama = lembur (approved, jam eksplisit) + hari lembur dari POLA JAM
-  // ABSENSI (check-in <= 10:30 DAN check-out >= 19:30, lihat payroll-constants) = FLAT 2 jam/hari.
-  // Sumber #2 TIDAK pakai label shift (tak reliable) — pakai jam masuk/pulang yang pasti benar.
+  // Lembur: SAMA PERSIS payroll utama = lembur (approved, jam eksplisit) + hari lembur dari JADWAL
+  // (jadwal_karyawan.shift='lembur') yang karyawannya HADIR dan PULANG malam (>= LEMBUR_CHECKOUT_MIN).
+  // NILAI per hari = 2 jam dikurangi telat (LEMBUR_HOURS_SQL). Yang tak dijadwalkan lembur -> 0.
   const [[lemburApprovedRows], [jadwalLemburRows]] = await Promise.all([
     pool.query<(RowDataPacket & { employee_id: number; tanggal_iso: string; total_jam: string | number })[]>(
       `SELECT karyawan_id AS employee_id, DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal_iso, SUM(total_jam) AS total_jam FROM lembur
@@ -227,12 +227,13 @@ export async function getPartimeSheet(period?: {
     ),
     pool.query<(RowDataPacket & { employee_id: number; tanggal_iso: string; total_jam: string | number })[]>(
       `SELECT a.karyawan_id AS employee_id, DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
-          ${LEMBUR_SHIFT_BONUS_HOURS} AS total_jam
+          ${LEMBUR_HOURS_SQL} AS total_jam
        FROM absensi a
+       INNER JOIN jadwal_karyawan j
+         ON j.karyawan_id = a.karyawan_id AND j.tanggal = a.tanggal AND j.shift = 'lembur'
        WHERE a.karyawan_id IN (${placeholders}) AND a.tanggal BETWEEN ? AND ?
          AND a.status_absensi = 'hadir'
          AND a.jam_masuk IS NOT NULL AND a.jam_pulang IS NOT NULL
-         AND TIME(a.jam_masuk) <= '${LEMBUR_CHECKIN_MAX}'
          AND TIME(a.jam_pulang) >= '${LEMBUR_CHECKOUT_MIN}'
        GROUP BY a.karyawan_id, a.tanggal`,
       [...employeeIds, range.startSql, range.endSql],

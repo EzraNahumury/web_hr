@@ -2,7 +2,7 @@ import { RowDataPacket } from "mysql2";
 
 import { pool } from "@/lib/db";
 import { isAttendanceApprovalRuleActive, isHalfDayByTime, isHalfDayRuleActive } from "@/lib/attendance";
-import { LEMBUR_SHIFT_BONUS_HOURS, LEMBUR_CHECKIN_MAX, LEMBUR_CHECKOUT_MIN } from "@/lib/payroll-constants";
+import { LEMBUR_CHECKOUT_MIN, LEMBUR_HOURS_SQL } from "@/lib/payroll-constants";
 
 function countPeriodWorkDays(start: Date, end: Date) {
   const cursor = new Date(start);
@@ -335,13 +335,14 @@ export async function getPenjahitSheet(period?: {
     ),
     pool.query<OvertimeRow[]>(
       `SELECT a.karyawan_id AS employee_id, DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
-              ${LEMBUR_SHIFT_BONUS_HOURS} AS total_jam
+              ${LEMBUR_HOURS_SQL} AS total_jam
        FROM absensi a
+       INNER JOIN jadwal_karyawan j
+         ON j.karyawan_id = a.karyawan_id AND j.tanggal = a.tanggal AND j.shift = 'lembur'
        WHERE a.karyawan_id IN (${placeholders})
          AND a.tanggal BETWEEN ? AND ?
          AND a.status_absensi = 'hadir'
          AND a.jam_masuk IS NOT NULL AND a.jam_pulang IS NOT NULL
-         AND TIME(a.jam_masuk) <= '${LEMBUR_CHECKIN_MAX}'
          AND TIME(a.jam_pulang) >= '${LEMBUR_CHECKOUT_MIN}'
        GROUP BY a.karyawan_id, a.tanggal`,
       [...employeeIds, range.startSql, range.endSql],
@@ -460,9 +461,9 @@ export async function getPenjahitSheet(period?: {
 
     attendanceMap.set(r.employee_id, cur);
   }
-  // Lembur punya DUA sumber: tabel `lembur` approved (jam eksplisit) + hari lembur dari POLA JAM
-  // ABSENSI (check-in <= 10:30 DAN check-out >= 19:30, lihat payroll-constants) = FLAT 2 jam/hari.
-  // Sumber #2 TIDAK pakai label shift (tak reliable) — jam masuk/pulang yang pasti benar.
+  // Lembur punya DUA sumber: tabel `lembur` approved (jam eksplisit) + hari lembur dari JADWAL
+  // (jadwal_karyawan.shift='lembur') yang karyawannya HADIR dan PULANG malam (>= LEMBUR_CHECKOUT_MIN).
+  // NILAI per hari = 2 jam dikurangi telat (LEMBUR_HOURS_SQL). Yang tak dijadwalkan lembur -> 0.
   // Keduanya bisa terisi untuk tanggal SAMA -> dedupe per (karyawan, tanggal): tanggal sama ambil
   // TERBESAR; tanggal beda tetap dijumlah. (Keputusan user 28 Des 2026.)
   const overtimeByEmpDate = new Map<number, Map<string, number>>();
