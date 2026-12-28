@@ -134,6 +134,7 @@ export type PenjahitComputedRow = {
   izin: number;
   sakit: number;
   sakitTanpaSurat: number;
+  alfa: number;
   setengahHari: number;
   potonganSetengahHari: number;
   telat: number;
@@ -586,6 +587,7 @@ export async function getPenjahitSheet(period?: {
       izin,
       sakit,
       sakitTanpaSurat,
+      alfa,
       setengahHari,
       potonganSetengahHari,
       telat,

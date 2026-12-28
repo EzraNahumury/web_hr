@@ -972,6 +972,7 @@ export default function AdminPayrollSummaryManager({
                     <th rowSpan={2} className="border border-[#a8ebef] px-3 py-3">Kendaraan</th>
                     <th rowSpan={2} className="border border-[#a8ebef] px-3 py-3">Perjalanan Dinas</th>
                     <th colSpan={2} className="border border-[#a8ebef] px-3 py-3">Lembur</th>
+                    <th rowSpan={2} className="border border-[#fca5a5] bg-[#ef4444] px-3 py-3 text-white">Alfa</th>
                     <th rowSpan={2} className="border border-[#fde047] bg-[#facc15] px-3 py-3 text-[#713f12]">Izin / Off</th>
                     <th rowSpan={2} className="border border-[#fde047] bg-[#facc15] px-3 py-3 text-[#713f12]">Sakit</th>
                     <th rowSpan={2} className="border border-[#fde047] bg-[#facc15] px-3 py-3 text-[#713f12]">Sakit Tanpa Surat</th>
@@ -1055,6 +1056,7 @@ export default function AdminPayrollSummaryManager({
                       <td className="border border-[#d7ecee] px-3 py-3 text-right">{formatCurrency(row.travelReimbursement)}</td>
                       <td className="border border-[#d7ecee] px-3 py-3 text-center">{formatNumber(row.overtimeHours)}</td>
                       <td className="border border-[#d7ecee] px-3 py-3 text-right">{formatCurrency(row.overtimeBonus)}</td>
+                      <td className={`border border-[#d7ecee] px-3 py-3 text-center ${row.alfaCount > 0 ? "bg-[#fee2e2] font-bold text-[#b91c1c]" : ""}`}>{row.alfaCount}</td>
                       <td className="border border-[#d7ecee] px-3 py-3 text-center">{row.leaveCount}</td>
                       <td className="border border-[#d7ecee] px-3 py-3 text-center">{row.sickCount}</td>
                       <td className="border border-[#d7ecee] px-3 py-3 text-center">{row.sickWithoutNoteCount}</td>

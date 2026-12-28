@@ -218,6 +218,10 @@ export type AdminPayrollSummarySheetRow = {
   leaveCount: number;
   sickCount: number;
   sickWithoutNoteCount: number;
+  // Total alfa yang DIHITUNG payroll: alfa asli + telat/pulang-awal belum di-approve (dianggap
+  // alfa, aturan 5 Juli 2026) + auto-alfa (hari kerja lewat tanpa absensi). Dipakai kolom rincian
+  // absensi supaya terlihat KENAPA uang kerajinan hangus / MASUK berkurang.
+  alfaCount: number;
   halfDayCount: number;
   halfDayDeduction: number;
   lateCount: number;
@@ -1381,6 +1385,7 @@ export async function getAdminPayrollSummarySheet(period?: {
       leaveCount,
       sickCount,
       sickWithoutNoteCount,
+      alfaCount,
       halfDayCount,
       halfDayDeduction,
       lateCount,
