@@ -1395,6 +1395,77 @@ export async function autoAttachLoanInstallmentsForPeriod(
   await syncLoanSummariesByIds(affectedRows.map((row) => row.pinjaman_id), executor);
 }
 
+// Penanda proses supaya tidak cek penanda DB berulang-ulang dalam satu proses.
+let prematureLoanCleanupDone = false;
+
+// MIGRASI DATA SEKALI JALAN: lepas cicilan yang terlanjur ditandai "terpotong" untuk periode
+// yang BELUM tutup (dampak bug autoAttach lama: periode aktif berjalan ikut ter-attach `<=`,
+// mis. cicilan Jan 2027 terpotong padahal baru Des 2026 yang tutup). Dijaga penanda di tabel
+// app_data_migrations supaya hanya jalan SEKALI total (lintas restart). Dijalankan di jalur
+// NON-transaksi (listAdminLoans/listEmployeeLoans) memakai pool langsung, bukan di dalam
+// ensureLoanSupportTables, karena ensure* bisa dipanggil di tengah transaksi payroll.
+async function runPrematureLoanAttachmentCleanup() {
+  if (prematureLoanCleanupDone) return;
+  await ensureLoanSupportTables();
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_data_migrations (
+      migration_key VARCHAR(190) NOT NULL,
+      applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (migration_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+
+  const MIGRATION_KEY = "detach_premature_loan_installments_v1";
+  const [doneRows] = await pool.query<RowDataPacket[]>(
+    `SELECT 1 FROM app_data_migrations WHERE migration_key = ? LIMIT 1`,
+    [MIGRATION_KEY],
+  );
+  if (doneRows.length) {
+    prematureLoanCleanupDone = true;
+    return;
+  }
+
+  // Periode aktif yang masih BERJALAN (dan periode sesudahnya) tidak boleh punya cicilan
+  // ter-attach sebelum cut off. Deteksi & lepas yang terlanjur.
+  const active = getActiveLoanPayrollPeriod();
+  const activePeriodKey = active.year * 100 + active.month;
+
+  const [affected] = await pool.query<AutoAttachAffectedRow[]>(
+    `
+      SELECT DISTINCT pinjaman_id
+      FROM pinjaman_cicilan
+      WHERE nominal_terpotong IS NOT NULL
+        AND (tahun * 100 + bulan) >= ?
+    `,
+    [activePeriodKey],
+  );
+
+  if (affected.length) {
+    await pool.query<ResultSetHeader>(
+      `
+        UPDATE pinjaman_cicilan
+        SET payroll_id = NULL, nominal_terpotong = NULL
+        WHERE nominal_terpotong IS NOT NULL
+          AND (tahun * 100 + bulan) >= ?
+      `,
+      [activePeriodKey],
+    );
+    await syncLoanSummariesByIds(affected.map((row) => row.pinjaman_id));
+  }
+
+  try {
+    await pool.query(
+      `INSERT INTO app_data_migrations (migration_key) VALUES (?)`,
+      [MIGRATION_KEY],
+    );
+  } catch (error) {
+    // Proses lain sudah menandai duluan (balapan) — aman, abaikan duplikat.
+    if (!isMysqlErrorWithCode(error, "ER_DUP_ENTRY")) throw error;
+  }
+  prematureLoanCleanupDone = true;
+}
+
 async function syncDueLoanStatusesForPeriod(month: number, year: number) {
   await ensureLoanSupportTables();
 
@@ -1416,6 +1487,7 @@ async function syncDueLoanStatusesForPeriod(month: number, year: number) {
 
 export async function listAdminLoans() {
   // Periode berjalan mengubah status ke "berjalan" tanpa menandai cicilan sebagai terpotong.
+  await runPrematureLoanAttachmentCleanup();
   const active = getActiveLoanPayrollPeriod();
   await autoAttachLoanInstallmentsForPeriod(active.month, active.year);
   await syncDueLoanStatusesForPeriod(active.month, active.year);
@@ -1423,6 +1495,7 @@ export async function listAdminLoans() {
 }
 
 export async function listEmployeeLoans(employeeId: number) {
+  await runPrematureLoanAttachmentCleanup();
   const active = getActiveLoanPayrollPeriod();
   await autoAttachLoanInstallmentsForPeriod(active.month, active.year);
   await syncDueLoanStatusesForPeriod(active.month, active.year);
