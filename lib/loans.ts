@@ -1339,8 +1339,19 @@ export async function autoAttachLoanInstallmentsForPeriod(
   // ada baris payroll (mis. hasil clone periode) — itu bikin pinjaman "tiba-tiba lunas"
   // dan menimpa hasil edit cicilan. Periode berjalan dicatat lewat Simpan Payroll manual.
   // Freelance tidak kena potongan pinjaman → tidak di-attach otomatis.
+  //
+  // PENTING: periodKey (periode yang dilihat) bisa = periode aktif yang masih BERJALAN
+  // (mis. setelah tgl 25, getActiveLoanPayrollPeriod pindah ke bulan berikutnya). Dengan
+  // hanya `<= periodKey`, cicilan periode berjalan ikut ter-attach -> potongan cicilan
+  // bulan depan "tiba-tiba terpotong" bersamaan bulan ini (gejala: progress 2/17 padahal
+  // baru 1 periode tutup). Tambah guard `< activePeriodKey` supaya periode aktif berjalan
+  // TIDAK PERNAH di-attach otomatis, apa pun periode yang sedang dilihat. Periode berjalan
+  // tetap dicatat lewat Simpan Payroll manual (applyLoanDeductionsForPayroll) saat cut off.
+  const active = getActiveLoanPayrollPeriod();
+  const activePeriodKey = active.year * 100 + active.month;
   const matchCriteria = `
       (pc.tahun * 100 + pc.bulan) <= ?
+      AND (pc.tahun * 100 + pc.bulan) < ?
       AND pc.payroll_id IS NULL
       AND pc.nominal_terpotong IS NULL
       AND pc.nominal_potongan > 0
@@ -1360,7 +1371,7 @@ export async function autoAttachLoanInstallmentsForPeriod(
       LEFT JOIN payroll_employee_input pei ON pei.payroll_id = pay.id
       WHERE ${matchCriteria}
     `,
-    [periodKey],
+    [periodKey, activePeriodKey],
   );
 
   if (!affectedRows.length) {
@@ -1378,7 +1389,7 @@ export async function autoAttachLoanInstallmentsForPeriod(
       SET pc.payroll_id = pay.id, pc.nominal_terpotong = pc.nominal_potongan
       WHERE ${matchCriteria}
     `,
-    [periodKey],
+    [periodKey, activePeriodKey],
   );
 
   await syncLoanSummariesByIds(affectedRows.map((row) => row.pinjaman_id), executor);
