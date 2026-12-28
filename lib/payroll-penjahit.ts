@@ -2,7 +2,7 @@ import { RowDataPacket } from "mysql2";
 
 import { pool } from "@/lib/db";
 import { isAttendanceApprovalRuleActive, isHalfDayByTime, isHalfDayRuleActive } from "@/lib/attendance";
-import { LEMBUR_SHIFT_BONUS_HOURS } from "@/lib/payroll-constants";
+import { LEMBUR_SHIFT_BONUS_HOURS, LEMBUR_CHECKIN_MAX, LEMBUR_CHECKOUT_MIN } from "@/lib/payroll-constants";
 
 function countPeriodWorkDays(start: Date, end: Date) {
   const cursor = new Date(start);
@@ -340,8 +340,9 @@ export async function getPenjahitSheet(period?: {
        WHERE a.karyawan_id IN (${placeholders})
          AND a.tanggal BETWEEN ? AND ?
          AND a.status_absensi = 'hadir'
-         AND a.shift = 'lembur'
-         AND a.jam_masuk IS NOT NULL
+         AND a.jam_masuk IS NOT NULL AND a.jam_pulang IS NOT NULL
+         AND TIME(a.jam_masuk) <= '${LEMBUR_CHECKIN_MAX}'
+         AND TIME(a.jam_pulang) >= '${LEMBUR_CHECKOUT_MIN}'
        GROUP BY a.karyawan_id, a.tanggal`,
       [...employeeIds, range.startSql, range.endSql],
     ),
@@ -459,9 +460,9 @@ export async function getPenjahitSheet(period?: {
 
     attendanceMap.set(r.employee_id, cur);
   }
-  // Lembur punya DUA sumber: tabel `lembur` approved (jam eksplisit) + absensi shift AKTUAL='lembur'
-  // = FLAT 2 jam/hari (LEMBUR_SHIFT_BONUS_HOURS, bukan dari selisih jam). Sumber #2 pakai shift yang
-  // tercatat saat check-in (absensi.shift), BUKAN shift rencana bagan jadwal yang bisa diedit belakangan.
+  // Lembur punya DUA sumber: tabel `lembur` approved (jam eksplisit) + hari lembur dari POLA JAM
+  // ABSENSI (check-in <= 10:30 DAN check-out >= 19:30, lihat payroll-constants) = FLAT 2 jam/hari.
+  // Sumber #2 TIDAK pakai label shift (tak reliable) — jam masuk/pulang yang pasti benar.
   // Keduanya bisa terisi untuk tanggal SAMA -> dedupe per (karyawan, tanggal): tanggal sama ambil
   // TERBESAR; tanggal beda tetap dijumlah. (Keputusan user 28 Des 2026.)
   const overtimeByEmpDate = new Map<number, Map<string, number>>();

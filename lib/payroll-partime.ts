@@ -6,7 +6,7 @@ import {
   isHalfDayByTime,
   isHalfDayRuleActive,
 } from "@/lib/attendance";
-import { LEMBUR_SHIFT_BONUS_HOURS } from "@/lib/payroll-constants";
+import { LEMBUR_SHIFT_BONUS_HOURS, LEMBUR_CHECKIN_MAX, LEMBUR_CHECKOUT_MIN } from "@/lib/payroll-constants";
 import {
   ensurePayrollPeriodCloned,
   ensurePayrollSupportTables,
@@ -215,9 +215,9 @@ export async function getPartimeSheet(period?: {
     [...employeeIds, range.startSql, range.endSql],
   );
 
-  // Lembur: SAMA PERSIS payroll utama = lembur (approved, jam eksplisit) + absensi shift AKTUAL='lembur'
-  // = FLAT 2 jam/hari (LEMBUR_SHIFT_BONUS_HOURS, bukan dari selisih jam). Sumber #2 pakai shift yang
-  // tercatat saat check-in (absensi.shift), BUKAN shift rencana di bagan jadwal.
+  // Lembur: SAMA PERSIS payroll utama = lembur (approved, jam eksplisit) + hari lembur dari POLA JAM
+  // ABSENSI (check-in <= 10:30 DAN check-out >= 19:30, lihat payroll-constants) = FLAT 2 jam/hari.
+  // Sumber #2 TIDAK pakai label shift (tak reliable) — pakai jam masuk/pulang yang pasti benar.
   const [[lemburApprovedRows], [jadwalLemburRows]] = await Promise.all([
     pool.query<(RowDataPacket & { employee_id: number; tanggal_iso: string; total_jam: string | number })[]>(
       `SELECT karyawan_id AS employee_id, DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal_iso, SUM(total_jam) AS total_jam FROM lembur
@@ -230,8 +230,10 @@ export async function getPartimeSheet(period?: {
           ${LEMBUR_SHIFT_BONUS_HOURS} AS total_jam
        FROM absensi a
        WHERE a.karyawan_id IN (${placeholders}) AND a.tanggal BETWEEN ? AND ?
-         AND a.status_absensi = 'hadir' AND a.shift = 'lembur'
-         AND a.jam_masuk IS NOT NULL
+         AND a.status_absensi = 'hadir'
+         AND a.jam_masuk IS NOT NULL AND a.jam_pulang IS NOT NULL
+         AND TIME(a.jam_masuk) <= '${LEMBUR_CHECKIN_MAX}'
+         AND TIME(a.jam_pulang) >= '${LEMBUR_CHECKOUT_MIN}'
        GROUP BY a.karyawan_id, a.tanggal`,
       [...employeeIds, range.startSql, range.endSql],
     ),

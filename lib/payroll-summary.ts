@@ -48,7 +48,7 @@ import {
 } from "@/lib/reimbursements";
 import { isSalesNasionalRole } from "@/lib/sales-roles";
 import { ensureEmployeeSchemaSupport } from "@/lib/employees";
-import { RAISE_EFFECTIVE_FROM, PAYROLL_OMZET_BONUS_RATE, LEMBUR_SHIFT_BONUS_HOURS } from "@/lib/payroll-constants";
+import { RAISE_EFFECTIVE_FROM, PAYROLL_OMZET_BONUS_RATE, LEMBUR_SHIFT_BONUS_HOURS, LEMBUR_CHECKIN_MAX, LEMBUR_CHECKOUT_MIN } from "@/lib/payroll-constants";
 import { ensureContractReturnTable } from "@/lib/contract-returns";
 import { getFreelanceSheet } from "@/lib/payroll-freelance";
 
@@ -583,8 +583,10 @@ export async function getAdminPayrollSummarySheet(period?: {
         WHERE a.karyawan_id IN (${placeholders})
           AND a.tanggal BETWEEN ? AND ?
           AND a.status_absensi = 'hadir'
-          AND a.shift = 'lembur'
           AND a.jam_masuk IS NOT NULL
+          AND a.jam_pulang IS NOT NULL
+          AND TIME(a.jam_masuk) <= '${LEMBUR_CHECKIN_MAX}'
+          AND TIME(a.jam_pulang) >= '${LEMBUR_CHECKOUT_MIN}'
         GROUP BY a.karyawan_id, a.tanggal
       `,
       [...employeeIds, range.startSql, range.endSql],
@@ -942,10 +944,11 @@ export async function getAdminPayrollSummarySheet(period?: {
   }
 
   // Lembur punya DUA sumber: (1) tabel `lembur` (pengajuan yang di-approve, jam eksplisit) dan
-  // (2) absensi dengan shift AKTUAL = 'lembur' = FLAT 2 jam/hari (LEMBUR_SHIFT_BONUS_HOURS), BUKAN
-  // dihitung dari selisih jam absen. Sumber #2 memakai shift yang TERCATAT saat check-in
-  // (absensi.shift), BUKAN shift rencana di bagan jadwal (jadwal.shift) yang bisa diedit belakangan —
-  // supaya hari yang aslinya masuk pagi/siang/libur tidak jadi "lembur hantu".
+  // (2) hari lembur yang dideteksi dari POLA JAM ABSENSI AKTUAL (check-in <= 10:30 DAN check-out
+  // >= 19:30, lihat payroll-constants) = FLAT 2 jam/hari. Sumber #2 TIDAK memakai label shift
+  // (jadwal.shift / absensi.shift) karena terbukti tak reliable (bisa diedit, kosong saat input admin);
+  // jam masuk & pulang yang tercatat = sinyal yang pasti benar. Pola ini unik untuk shift lembur
+  // 10:00-21:00 → pagi/siang/libur tidak lolos, jadi tak ada "lembur hantu".
   // Keduanya bisa terisi untuk tanggal yang SAMA (satu lembur diinput dua cara) sehingga dulu DOBEL
   // karena langsung dijumlah. Dedupe per (karyawan, tanggal): untuk tanggal yang sama ambil nilai
   // TERBESAR dari kedua sumber; tanggal berbeda tetap dijumlahkan normal. (Keputusan user 28 Des 2026.)
