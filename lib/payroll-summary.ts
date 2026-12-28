@@ -154,6 +154,7 @@ type PeriodAttendanceRow = RowDataPacket & {
 
 type PeriodOvertimeRow = RowDataPacket & {
   employee_id: number;
+  tanggal_iso: string;
   total_jam: string;
 };
 
@@ -562,11 +563,13 @@ export async function getAdminPayrollSummarySheet(period?: {
       `
         SELECT
           karyawan_id AS employee_id,
-          total_jam
+          DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal_iso,
+          SUM(total_jam) AS total_jam
         FROM lembur
         WHERE karyawan_id IN (${placeholders})
           AND tanggal BETWEEN ? AND ?
           AND status_approval = 'approved'
+        GROUP BY karyawan_id, tanggal
       `,
       [...employeeIds, range.startSql, range.endSql],
     ),
@@ -574,6 +577,7 @@ export async function getAdminPayrollSummarySheet(period?: {
       `
         SELECT
           a.karyawan_id AS employee_id,
+          DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
           SUM(
             FLOOR(GREATEST(TIMESTAMPDIFF(MINUTE, a.jam_masuk, a.jam_pulang) - 480, 0) / 30) * 30
           ) / 60 AS total_jam
@@ -586,7 +590,7 @@ export async function getAdminPayrollSummarySheet(period?: {
           AND j.shift = 'lembur'
           AND a.jam_masuk IS NOT NULL
           AND a.jam_pulang IS NOT NULL
-        GROUP BY a.karyawan_id
+        GROUP BY a.karyawan_id, a.tanggal
       `,
       [...employeeIds, range.startSql, range.endSql],
     ),
@@ -942,18 +946,32 @@ export async function getAdminPayrollSummarySheet(period?: {
     attendanceMap.set(row.employee_id, current);
   }
 
-  const overtimeMap = new Map<number, number>();
+  // Lembur punya DUA sumber: (1) tabel `lembur` (pengajuan yang di-approve) dan (2) jadwal
+  // shift='lembur' (jam diturunkan dari jam absen − 8 jam). Keduanya bisa terisi untuk tanggal
+  // yang SAMA (satu lembur diinput dua cara) sehingga dulu DOBEL karena langsung dijumlah.
+  // Dedupe per (karyawan, tanggal): untuk tanggal yang sama ambil nilai TERBESAR dari kedua
+  // sumber; tanggal berbeda tetap dijumlahkan normal. (Keputusan user 28 Des 2026.)
+  const overtimeByEmpDate = new Map<number, Map<string, number>>();
+  const addOvertime = (empId: number, dateIso: string, jam: number) => {
+    let byDate = overtimeByEmpDate.get(empId);
+    if (!byDate) {
+      byDate = new Map<string, number>();
+      overtimeByEmpDate.set(empId, byDate);
+    }
+    // MAX antar sumber untuk tanggal yang sama (bukan dijumlah).
+    byDate.set(dateIso, Math.max(byDate.get(dateIso) ?? 0, jam));
+  };
   for (const row of overtimeResult[0]) {
-    overtimeMap.set(
-      row.employee_id,
-      (overtimeMap.get(row.employee_id) ?? 0) + toNumber(row.total_jam),
-    );
+    addOvertime(row.employee_id, row.tanggal_iso, toNumber(row.total_jam));
   }
   for (const row of jadwalLemburResult[0]) {
-    overtimeMap.set(
-      row.employee_id,
-      (overtimeMap.get(row.employee_id) ?? 0) + toNumber(row.total_jam),
-    );
+    addOvertime(row.employee_id, row.tanggal_iso, toNumber(row.total_jam));
+  }
+  const overtimeMap = new Map<number, number>();
+  for (const [empId, byDate] of overtimeByEmpDate) {
+    let total = 0;
+    for (const jam of byDate.values()) total += jam;
+    overtimeMap.set(empId, total);
   }
 
   const contractMap = new Map<number, number>();

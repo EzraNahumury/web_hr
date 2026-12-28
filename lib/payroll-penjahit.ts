@@ -102,6 +102,7 @@ type AttendanceCounts = {
 
 type OvertimeRow = RowDataPacket & {
   employee_id: number;
+  tanggal_iso: string;
   total_jam: string;
 };
 
@@ -325,14 +326,14 @@ export async function getPenjahitSheet(period?: {
       [...employeeIds, range.startSql, range.endSql],
     ),
     pool.query<OvertimeRow[]>(
-      `SELECT karyawan_id AS employee_id, COALESCE(SUM(total_jam),0) AS total_jam
+      `SELECT karyawan_id AS employee_id, DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal_iso, COALESCE(SUM(total_jam),0) AS total_jam
        FROM lembur
        WHERE karyawan_id IN (${placeholders}) AND tanggal BETWEEN ? AND ? AND status_approval = 'approved'
-       GROUP BY karyawan_id`,
+       GROUP BY karyawan_id, tanggal`,
       [...employeeIds, range.startSql, range.endSql],
     ),
     pool.query<OvertimeRow[]>(
-      `SELECT a.karyawan_id AS employee_id,
+      `SELECT a.karyawan_id AS employee_id, DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
               SUM(FLOOR(GREATEST(TIMESTAMPDIFF(MINUTE, a.jam_masuk, a.jam_pulang) - 480, 0) / 30) * 30) / 60 AS total_jam
        FROM absensi a
        INNER JOIN jadwal_karyawan j ON j.karyawan_id = a.karyawan_id AND j.tanggal = a.tanggal
@@ -341,7 +342,7 @@ export async function getPenjahitSheet(period?: {
          AND a.status_absensi = 'hadir'
          AND j.shift = 'lembur'
          AND a.jam_masuk IS NOT NULL AND a.jam_pulang IS NOT NULL
-       GROUP BY a.karyawan_id`,
+       GROUP BY a.karyawan_id, a.tanggal`,
       [...employeeIds, range.startSql, range.endSql],
     ),
     getLoanDeductionRowsForPeriod(employeeIds, periodMonth, periodYear),
@@ -458,9 +459,25 @@ export async function getPenjahitSheet(period?: {
 
     attendanceMap.set(r.employee_id, cur);
   }
-  const overtimeMap = new Map(overtimeRows.map((r) => [r.employee_id, toNum(r.total_jam)]));
-  for (const r of jadwalLemburRows) {
-    overtimeMap.set(r.employee_id, (overtimeMap.get(r.employee_id) ?? 0) + toNum(r.total_jam));
+  // Lembur punya DUA sumber (tabel `lembur` approved + jadwal shift='lembur') yang bisa terisi
+  // untuk tanggal SAMA -> dulu dobel karena dijumlah. Dedupe per (karyawan, tanggal): tanggal
+  // sama ambil TERBESAR; tanggal beda tetap dijumlah. (Keputusan user 28 Des 2026.)
+  const overtimeByEmpDate = new Map<number, Map<string, number>>();
+  const addPenjahitOvertime = (empId: number, dateIso: string, jam: number) => {
+    let byDate = overtimeByEmpDate.get(empId);
+    if (!byDate) {
+      byDate = new Map<string, number>();
+      overtimeByEmpDate.set(empId, byDate);
+    }
+    byDate.set(dateIso, Math.max(byDate.get(dateIso) ?? 0, jam));
+  };
+  for (const r of overtimeRows) addPenjahitOvertime(r.employee_id, r.tanggal_iso, toNum(r.total_jam));
+  for (const r of jadwalLemburRows) addPenjahitOvertime(r.employee_id, r.tanggal_iso, toNum(r.total_jam));
+  const overtimeMap = new Map<number, number>();
+  for (const [empId, byDate] of overtimeByEmpDate) {
+    let total = 0;
+    for (const jam of byDate.values()) total += jam;
+    overtimeMap.set(empId, total);
   }
   const loanMap = new Map(loanRows.map((r) => [r.employeeId, toNum(r.totalDeduction)]));
   const remainingLoanMap = new Map(remainingLoanRows.map((r) => [r.employee_id as number, toNum(r.remaining_total)]));
