@@ -582,12 +582,10 @@ export async function getAdminPayrollSummarySheet(period?: {
             FLOOR(GREATEST(TIMESTAMPDIFF(MINUTE, a.jam_masuk, a.jam_pulang) - 480, 0) / 30) * 30
           ) / 60 AS total_jam
         FROM absensi a
-        INNER JOIN jadwal_karyawan j
-          ON j.karyawan_id = a.karyawan_id AND j.tanggal = a.tanggal
         WHERE a.karyawan_id IN (${placeholders})
           AND a.tanggal BETWEEN ? AND ?
           AND a.status_absensi = 'hadir'
-          AND j.shift = 'lembur'
+          AND a.shift = 'lembur'
           AND a.jam_masuk IS NOT NULL
           AND a.jam_pulang IS NOT NULL
         GROUP BY a.karyawan_id, a.tanggal
@@ -946,11 +944,13 @@ export async function getAdminPayrollSummarySheet(period?: {
     attendanceMap.set(row.employee_id, current);
   }
 
-  // Lembur punya DUA sumber: (1) tabel `lembur` (pengajuan yang di-approve) dan (2) jadwal
-  // shift='lembur' (jam diturunkan dari jam absen − 8 jam). Keduanya bisa terisi untuk tanggal
-  // yang SAMA (satu lembur diinput dua cara) sehingga dulu DOBEL karena langsung dijumlah.
-  // Dedupe per (karyawan, tanggal): untuk tanggal yang sama ambil nilai TERBESAR dari kedua
-  // sumber; tanggal berbeda tetap dijumlahkan normal. (Keputusan user 28 Des 2026.)
+  // Lembur punya DUA sumber: (1) tabel `lembur` (pengajuan yang di-approve) dan (2) absensi dengan
+  // shift AKTUAL = 'lembur' (jam diturunkan dari jam absen − 8 jam). Sumber #2 memakai shift yang
+  // TERCATAT saat check-in (absensi.shift), BUKAN shift rencana di bagan jadwal (jadwal.shift) yang
+  // bisa diedit belakangan — supaya hari yang aslinya masuk pagi/siang/libur tidak jadi "lembur hantu".
+  // Keduanya bisa terisi untuk tanggal yang SAMA (satu lembur diinput dua cara) sehingga dulu DOBEL
+  // karena langsung dijumlah. Dedupe per (karyawan, tanggal): untuk tanggal yang sama ambil nilai
+  // TERBESAR dari kedua sumber; tanggal berbeda tetap dijumlahkan normal. (Keputusan user 28 Des 2026.)
   const overtimeByEmpDate = new Map<number, Map<string, number>>();
   const addOvertime = (empId: number, dateIso: string, jam: number) => {
     let byDate = overtimeByEmpDate.get(empId);

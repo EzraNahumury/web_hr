@@ -336,11 +336,10 @@ export async function getPenjahitSheet(period?: {
       `SELECT a.karyawan_id AS employee_id, DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
               SUM(FLOOR(GREATEST(TIMESTAMPDIFF(MINUTE, a.jam_masuk, a.jam_pulang) - 480, 0) / 30) * 30) / 60 AS total_jam
        FROM absensi a
-       INNER JOIN jadwal_karyawan j ON j.karyawan_id = a.karyawan_id AND j.tanggal = a.tanggal
        WHERE a.karyawan_id IN (${placeholders})
          AND a.tanggal BETWEEN ? AND ?
          AND a.status_absensi = 'hadir'
-         AND j.shift = 'lembur'
+         AND a.shift = 'lembur'
          AND a.jam_masuk IS NOT NULL AND a.jam_pulang IS NOT NULL
        GROUP BY a.karyawan_id, a.tanggal`,
       [...employeeIds, range.startSql, range.endSql],
@@ -459,9 +458,11 @@ export async function getPenjahitSheet(period?: {
 
     attendanceMap.set(r.employee_id, cur);
   }
-  // Lembur punya DUA sumber (tabel `lembur` approved + jadwal shift='lembur') yang bisa terisi
-  // untuk tanggal SAMA -> dulu dobel karena dijumlah. Dedupe per (karyawan, tanggal): tanggal
-  // sama ambil TERBESAR; tanggal beda tetap dijumlah. (Keputusan user 28 Des 2026.)
+  // Lembur punya DUA sumber (tabel `lembur` approved + absensi shift AKTUAL='lembur') yang bisa
+  // terisi untuk tanggal SAMA -> dulu dobel karena dijumlah. Sumber #2 pakai shift yang tercatat
+  // saat check-in (absensi.shift), BUKAN shift rencana bagan jadwal yang bisa diedit belakangan.
+  // Dedupe per (karyawan, tanggal): tanggal sama ambil TERBESAR; tanggal beda tetap dijumlah.
+  // (Keputusan user 28 Des 2026.)
   const overtimeByEmpDate = new Map<number, Map<string, number>>();
   const addPenjahitOvertime = (empId: number, dateIso: string, jam: number) => {
     let byDate = overtimeByEmpDate.get(empId);

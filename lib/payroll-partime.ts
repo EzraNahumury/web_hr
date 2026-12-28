@@ -214,7 +214,8 @@ export async function getPartimeSheet(period?: {
     [...employeeIds, range.startSql, range.endSql],
   );
 
-  // Lembur: SAMA PERSIS payroll utama = lembur (approved) + jadwal shift='lembur' (jam kerja > 8j).
+  // Lembur: SAMA PERSIS payroll utama = lembur (approved) + absensi shift AKTUAL='lembur' (jam kerja > 8j).
+  // Sumber #2 pakai shift yang tercatat saat check-in (absensi.shift), BUKAN shift rencana di bagan jadwal.
   const [[lemburApprovedRows], [jadwalLemburRows]] = await Promise.all([
     pool.query<(RowDataPacket & { employee_id: number; tanggal_iso: string; total_jam: string | number })[]>(
       `SELECT karyawan_id AS employee_id, DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal_iso, SUM(total_jam) AS total_jam FROM lembur
@@ -226,9 +227,8 @@ export async function getPartimeSheet(period?: {
       `SELECT a.karyawan_id AS employee_id, DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
           SUM(FLOOR(GREATEST(TIMESTAMPDIFF(MINUTE, a.jam_masuk, a.jam_pulang) - 480, 0) / 30) * 30) / 60 AS total_jam
        FROM absensi a
-       INNER JOIN jadwal_karyawan j ON j.karyawan_id = a.karyawan_id AND j.tanggal = a.tanggal
        WHERE a.karyawan_id IN (${placeholders}) AND a.tanggal BETWEEN ? AND ?
-         AND a.status_absensi = 'hadir' AND j.shift = 'lembur'
+         AND a.status_absensi = 'hadir' AND a.shift = 'lembur'
          AND a.jam_masuk IS NOT NULL AND a.jam_pulang IS NOT NULL
        GROUP BY a.karyawan_id, a.tanggal`,
       [...employeeIds, range.startSql, range.endSql],

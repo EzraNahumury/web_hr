@@ -1106,16 +1106,48 @@ export async function upsertPayrollFromForm(payload: PayrollFormPayload, period?
       late_count: 0,
     };
 
-    const [overtimeRows] = await connection.query<OvertimeAggregateRow[]>(
-      `
-        SELECT COALESCE(SUM(total_jam), 0) AS total_jam
-        FROM lembur
-        WHERE karyawan_id = ?
-          AND tanggal BETWEEN ? AND ?
-          AND status_approval = 'approved'
-      `,
-      [payload.employeeId, range.startSql, range.endSql],
-    );
+    // Lembur snapshot HARUS sama dengan perhitungan live di payroll-summary.ts: dua sumber —
+    // (1) pengajuan lembur yang di-approve, (2) absensi dengan shift AKTUAL = 'lembur' (jam − 8j,
+    // bulat 30 menit). Sumber #2 memakai shift yang tercatat saat check-in (absensi.shift), BUKAN
+    // shift rencana bagan jadwal. Dedupe per tanggal: tanggal sama ambil TERBESAR dari kedua sumber
+    // (hindari dobel bila satu lembur diinput dua cara); tanggal berbeda dijumlah.
+    const [[lemburApprovedRows], [absensiLemburRows]] = await Promise.all([
+      connection.query<(RowDataPacket & { tanggal_iso: string; total_jam: string | null })[]>(
+        `
+          SELECT DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal_iso, COALESCE(SUM(total_jam), 0) AS total_jam
+          FROM lembur
+          WHERE karyawan_id = ?
+            AND tanggal BETWEEN ? AND ?
+            AND status_approval = 'approved'
+          GROUP BY tanggal
+        `,
+        [payload.employeeId, range.startSql, range.endSql],
+      ),
+      connection.query<(RowDataPacket & { tanggal_iso: string; total_jam: string | null })[]>(
+        `
+          SELECT DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
+                 SUM(FLOOR(GREATEST(TIMESTAMPDIFF(MINUTE, a.jam_masuk, a.jam_pulang) - 480, 0) / 30) * 30) / 60 AS total_jam
+          FROM absensi a
+          WHERE a.karyawan_id = ?
+            AND a.tanggal BETWEEN ? AND ?
+            AND a.status_absensi = 'hadir'
+            AND a.shift = 'lembur'
+            AND a.jam_masuk IS NOT NULL
+            AND a.jam_pulang IS NOT NULL
+          GROUP BY a.tanggal
+        `,
+        [payload.employeeId, range.startSql, range.endSql],
+      ),
+    ]);
+    const overtimeByDate = new Map<string, number>();
+    for (const r of lemburApprovedRows) {
+      overtimeByDate.set(r.tanggal_iso, Math.max(overtimeByDate.get(r.tanggal_iso) ?? 0, toNumber(r.total_jam)));
+    }
+    for (const r of absensiLemburRows) {
+      overtimeByDate.set(r.tanggal_iso, Math.max(overtimeByDate.get(r.tanggal_iso) ?? 0, toNumber(r.total_jam)));
+    }
+    let overtimeFromSources = 0;
+    for (const jam of overtimeByDate.values()) overtimeFromSources += jam;
 
     const [contractRows] = await connection.query<ContractAggregateRow[]>(
       `
@@ -1141,7 +1173,7 @@ export async function upsertPayrollFromForm(payload: PayrollFormPayload, period?
     void sickWithoutNoteCount;
     const halfDayCount = payload.overrideSetengahHari ?? attendance.half_day_count ?? 0;
     const lateCount = attendance.late_count ?? 0;
-    const overtimeHours = payload.overrideLembur ?? toNumber(overtimeRows[0]?.total_jam);
+    const overtimeHours = payload.overrideLembur ?? overtimeFromSources;
     const contractCut = payload.overrideKontrak ?? toNumber(contractRows[0]?.nominal_potongan);
     const loanCut = payload.overridePinjaman ?? automaticLoanCut;
     const personalLoanCut = payload.overridePinjamanPribadi ?? 0;
