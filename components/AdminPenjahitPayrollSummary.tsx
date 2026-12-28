@@ -155,6 +155,12 @@ export default function AdminPenjahitPayrollSummary({ sheet, employeeOptions }: 
   const [kerajinanValue, setKerajinanValue] = useState("");
   const [isKerajinanPending, startKerajinanTransition] = useTransition();
   const [kerajinanMessage, setKerajinanMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [pencairanEditRow, setPencairanEditRow] = useState<PenjahitComputedRow | null>(null);
+  const [pencairanM1, setPencairanM1] = useState("");
+  const [pencairanM2, setPencairanM2] = useState("");
+  const [pencairanM3, setPencairanM3] = useState("");
+  const [isPencairanPending, startPencairanTransition] = useTransition();
+  const [pencairanMessage, setPencairanMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   function handlePeriodChange(e: React.ChangeEvent<HTMLInputElement>) {
     // input type="month" -> value "YYYY-MM"
@@ -312,6 +318,54 @@ export default function AdminPenjahitPayrollSummary({ sheet, employeeOptions }: 
         router.refresh();
       } catch {
         setDendaMessage({ type: "error", text: "Terjadi kesalahan jaringan." });
+      }
+    });
+  }
+
+  function openPencairanEdit(row: PenjahitComputedRow) {
+    setPencairanEditRow(row);
+    const p = row.pencairan;
+    setPencairanM1(p ? formatNumericInput(String(Math.round(Math.max(0, p.minggu1)))) : "");
+    setPencairanM2(p ? formatNumericInput(String(Math.round(Math.max(0, p.minggu2)))) : "");
+    setPencairanM3(p ? formatNumericInput(String(Math.round(Math.max(0, p.minggu3)))) : "");
+    setPencairanMessage(null);
+  }
+
+  function submitPencairanOverride(reset: boolean) {
+    if (!pencairanEditRow || !sheet) return;
+    const body = reset
+      ? {
+          action: "save_pencairan_penjahit",
+          employeeId: pencairanEditRow.employeeId,
+          month: sheet.periodMonth,
+          year: sheet.periodYear,
+          reset: true,
+        }
+      : {
+          action: "save_pencairan_penjahit",
+          employeeId: pencairanEditRow.employeeId,
+          month: sheet.periodMonth,
+          year: sheet.periodYear,
+          minggu1: String(parseNumber(pencairanM1)),
+          minggu2: String(parseNumber(pencairanM2)),
+          minggu3: String(parseNumber(pencairanM3)),
+        };
+    startPencairanTransition(async () => {
+      try {
+        const res = await fetch("/api/admin/payroll-summary", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = (await res.json()) as { message?: string };
+        if (!res.ok) {
+          setPencairanMessage({ type: "error", text: data.message ?? "Gagal menyimpan pencairan." });
+          return;
+        }
+        setPencairanEditRow(null);
+        router.refresh();
+      } catch {
+        setPencairanMessage({ type: "error", text: "Terjadi kesalahan jaringan." });
       }
     });
   }
@@ -707,13 +761,45 @@ export default function AdminPenjahitPayrollSummary({ sheet, employeeOptions }: 
                       {/* Penerimaan Bersih */}
                       <td className={tdGreen}>{formatRupiah(Math.max(0, row.penerimaanBersih))}</td>
 
-                      {/* Pencairan */}
+                      {/* Pencairan — Minggu 1-3 bisa diedit (override periode ini); Minggu 4 otomatis = sisa */}
                       {isMingguan && row.pencairan ? (
                         <>
-                          <td className={tdYellow}>{formatRupiah(Math.max(0, row.pencairan.minggu1))}</td>
-                          <td className={tdYellow}>{formatRupiah(Math.max(0, row.pencairan.minggu2))}</td>
-                          <td className={tdYellowBold}>{formatRupiah(Math.max(0, row.pencairan.minggu3))}</td>
-                          <td className={tdYellow}>{formatRupiah(Math.max(0, row.pencairan.minggu4))}</td>
+                          <td className={`${tdBase} text-right p-0`}>
+                            <button
+                              type="button"
+                              onClick={() => openPencairanEdit(row)}
+                              title="Klik untuk edit pencairan mingguan (hanya periode ini). Minggu 4 otomatis = sisa."
+                              className={`inline-flex w-full items-center justify-end gap-1 px-3 py-2.5 tabular-nums transition hover:bg-[#fff2ec] ${row.inputOverridePencairanMinggu1 !== null ? "font-semibold text-[#0d7f86] underline decoration-dotted underline-offset-2" : "text-[#2d1b18]"}`}
+                            >
+                              {formatRupiah(Math.max(0, row.pencairan.minggu1))}
+                              {row.inputOverridePencairanMinggu1 !== null ? <span className="text-[10px]">✎</span> : null}
+                            </button>
+                          </td>
+                          <td className={`${tdBase} text-right p-0`}>
+                            <button
+                              type="button"
+                              onClick={() => openPencairanEdit(row)}
+                              title="Klik untuk edit pencairan mingguan (hanya periode ini). Minggu 4 otomatis = sisa."
+                              className={`inline-flex w-full items-center justify-end gap-1 px-3 py-2.5 tabular-nums transition hover:bg-[#fff2ec] ${row.inputOverridePencairanMinggu2 !== null ? "font-semibold text-[#0d7f86] underline decoration-dotted underline-offset-2" : "text-[#2d1b18]"}`}
+                            >
+                              {formatRupiah(Math.max(0, row.pencairan.minggu2))}
+                              {row.inputOverridePencairanMinggu2 !== null ? <span className="text-[10px]">✎</span> : null}
+                            </button>
+                          </td>
+                          <td className={`${tdBase} text-right p-0 bg-[#fefce8]`}>
+                            <button
+                              type="button"
+                              onClick={() => openPencairanEdit(row)}
+                              title="Klik untuk edit pencairan mingguan (hanya periode ini). Minggu 4 otomatis = sisa."
+                              className={`inline-flex w-full items-center justify-end gap-1 px-3 py-2.5 font-semibold tabular-nums transition hover:bg-[#fff2ec] ${row.inputOverridePencairanMinggu3 !== null ? "text-[#0d7f86] underline decoration-dotted underline-offset-2" : "text-[#2d1b18]"}`}
+                            >
+                              {formatRupiah(Math.max(0, row.pencairan.minggu3))}
+                              {row.inputOverridePencairanMinggu3 !== null ? <span className="text-[10px]">✎</span> : null}
+                            </button>
+                          </td>
+                          <td className={row.pencairan.minggu4 < 0 ? `${tdBase} text-right font-semibold text-red-600` : tdYellow}>
+                            {formatRupiah(row.pencairan.minggu4)}
+                          </td>
                         </>
                       ) : (
                         <td
@@ -1097,6 +1183,105 @@ export default function AdminPenjahitPayrollSummary({ sheet, employeeOptions }: 
             </div>
           </div>
         </div>
+      ) : null}
+
+      {pencairanEditRow ? (
+        (() => {
+          const bersih = pencairanEditRow.penerimaanBersih;
+          const m4Preview =
+            bersih - parseNumber(pencairanM1) - parseNumber(pencairanM2) - parseNumber(pencairanM3);
+          const anyOverride =
+            pencairanEditRow.inputOverridePencairanMinggu1 !== null ||
+            pencairanEditRow.inputOverridePencairanMinggu2 !== null ||
+            pencairanEditRow.inputOverridePencairanMinggu3 !== null;
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+              <div className="w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl">
+                <div className="bg-[#0d7f86] px-6 py-4">
+                  <h3 className="text-lg font-semibold text-white">Edit Pencairan Mingguan</h3>
+                  <p className="mt-0.5 text-sm text-white/80">
+                    {pencairanEditRow.nama} • {sheet?.periodLabel ?? ""}
+                  </p>
+                </div>
+                <div className="space-y-4 px-6 py-5">
+                  <p className="rounded-xl bg-[#f5fbfb] px-4 py-3 text-[13px] text-[#47696b]">
+                    Isi Minggu 1–3 sesuai pencairan nyata. <span className="font-semibold">Minggu 4 otomatis = sisa</span>, jadi total selalu sama dengan Penerimaan Bersih (Rp {formatRupiah(bersih)}). Berlaku <span className="font-semibold">hanya periode ini</span>.
+                    {anyOverride ? " Saat ini memakai nilai manual." : " Saat ini otomatis dari sistem."}
+                  </p>
+                  <div className="grid grid-cols-3 gap-3">
+                    <label className="block space-y-1.5">
+                      <span className="block text-[13px] font-semibold text-[#466668]">Minggu 1</span>
+                      <input
+                        value={pencairanM1}
+                        onChange={(e) => setPencairanM1(formatNumericInput(e.target.value))}
+                        inputMode="numeric"
+                        autoFocus
+                        className="h-12 w-full rounded-2xl border border-[#d5e9ea] bg-white px-3 text-[#173033] outline-none focus:border-[#0d7f86] focus:shadow-[0_0_0_4px_rgba(13,127,134,0.16)]"
+                        placeholder="0"
+                      />
+                    </label>
+                    <label className="block space-y-1.5">
+                      <span className="block text-[13px] font-semibold text-[#466668]">Minggu 2</span>
+                      <input
+                        value={pencairanM2}
+                        onChange={(e) => setPencairanM2(formatNumericInput(e.target.value))}
+                        inputMode="numeric"
+                        className="h-12 w-full rounded-2xl border border-[#d5e9ea] bg-white px-3 text-[#173033] outline-none focus:border-[#0d7f86] focus:shadow-[0_0_0_4px_rgba(13,127,134,0.16)]"
+                        placeholder="0"
+                      />
+                    </label>
+                    <label className="block space-y-1.5">
+                      <span className="block text-[13px] font-semibold text-[#466668]">Minggu 3</span>
+                      <input
+                        value={pencairanM3}
+                        onChange={(e) => setPencairanM3(formatNumericInput(e.target.value))}
+                        inputMode="numeric"
+                        className="h-12 w-full rounded-2xl border border-[#d5e9ea] bg-white px-3 text-[#173033] outline-none focus:border-[#0d7f86] focus:shadow-[0_0_0_4px_rgba(13,127,134,0.16)]"
+                        placeholder="0"
+                      />
+                    </label>
+                  </div>
+                  <div className={`rounded-xl px-4 py-3 text-sm ${m4Preview < 0 ? "bg-red-50 text-red-700" : "bg-[#f0fdf4] text-[#166534]"}`}>
+                    Minggu 4 (otomatis): <span className="font-semibold">Rp {formatRupiah(m4Preview)}</span>
+                    {m4Preview < 0 ? " — negatif! Minggu 1–3 melebihi penerimaan bersih, kurangi dulu." : null}
+                  </div>
+                  {pencairanMessage ? (
+                    <p className={pencairanMessage.type === "error" ? "text-sm text-red-600" : "text-sm text-emerald-700"}>
+                      {pencairanMessage.text}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setPencairanEditRow(null)}
+                      className="h-11 flex-1 rounded-xl border border-[#ead7ce] text-sm font-semibold text-[#8f1d22] hover:bg-[#fff2ec]"
+                    >
+                      Batal
+                    </button>
+                    {anyOverride ? (
+                      <button
+                        type="button"
+                        onClick={() => submitPencairanOverride(true)}
+                        disabled={isPencairanPending}
+                        className="h-11 flex-1 rounded-xl border border-[#0d7f86] text-sm font-semibold text-[#0d7f86] hover:bg-[#effbfb] disabled:opacity-60"
+                      >
+                        Reset Otomatis
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => submitPencairanOverride(false)}
+                      disabled={isPencairanPending || m4Preview < 0}
+                      className="h-11 flex-1 rounded-xl bg-[#0d7f86] text-sm font-semibold text-white hover:bg-[#0a6a70] disabled:opacity-60"
+                    >
+                      {isPencairanPending ? "Menyimpan..." : "Simpan"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()
       ) : null}
     </div>
   );

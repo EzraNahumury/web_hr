@@ -67,6 +67,9 @@ type PenjahitPayrollRow = RowDataPacket & {
   raw_override_gaji_pokok: string | null;
   raw_override_denda: string | null;
   raw_override_kerajinan: string | null;
+  raw_override_pencairan_minggu1: string | null;
+  raw_override_pencairan_minggu2: string | null;
+  raw_override_pencairan_minggu3: string | null;
   potongan_kontrak: string;
   potongan_pinjaman: string;
 };
@@ -176,6 +179,9 @@ export type PenjahitComputedRow = {
   inputPotonganLainLain: number | null;
   inputOverrideDenda: number | null;
   inputOverrideKerajinan: number | null;
+  inputOverridePencairanMinggu1: number | null;
+  inputOverridePencairanMinggu2: number | null;
+  inputOverridePencairanMinggu3: number | null;
 };
 
 export type PenjahitPayrollSummarySheet = {
@@ -257,7 +263,10 @@ export async function getPenjahitSheet(period?: {
         pei.override_pinjaman_pribadi AS raw_override_pinjaman_pribadi,
         pei.override_gaji_pokok AS raw_override_gaji_pokok,
         pei.override_denda AS raw_override_denda,
-        pei.override_kerajinan AS raw_override_kerajinan
+        pei.override_kerajinan AS raw_override_kerajinan,
+        pei.override_pencairan_minggu1 AS raw_override_pencairan_minggu1,
+        pei.override_pencairan_minggu2 AS raw_override_pencairan_minggu2,
+        pei.override_pencairan_minggu3 AS raw_override_pencairan_minggu3
       FROM payroll p
       INNER JOIN karyawan k ON k.id = p.karyawan_id
       LEFT JOIN payroll_employee_input pei ON pei.payroll_id = p.id
@@ -544,6 +553,16 @@ export async function getPenjahitSheet(period?: {
     const penerimaanBersih =
       totalGaji - potonganKontrak - potonganPinjaman - potonganLainLain + contractReturn;
 
+    // Override pencairan mingguan (manual, HANYA periode ini). null = otomatis.
+    // Minggu 1-3 bisa di-override; Minggu 4 SELALU = sisa (penerimaan bersih - m1 - m2 - m3)
+    // supaya total pencairan dijamin = penerimaan bersih (THP), tak mungkin bocor/lebih.
+    const inputOverridePencairanMinggu1 =
+      row.raw_override_pencairan_minggu1 !== null ? toNum(row.raw_override_pencairan_minggu1) : null;
+    const inputOverridePencairanMinggu2 =
+      row.raw_override_pencairan_minggu2 !== null ? toNum(row.raw_override_pencairan_minggu2) : null;
+    const inputOverridePencairanMinggu3 =
+      row.raw_override_pencairan_minggu3 !== null ? toNum(row.raw_override_pencairan_minggu3) : null;
+
     let pencairan: PenjahitComputedRow["pencairan"] = null;
     if (tipePayroll === "mingguan") {
       // Pencairan mingguan penjahit: minggu 1-3 dicairkan tetap Rp500.000, minggu 4 = SISA
@@ -554,9 +573,10 @@ export async function getPenjahitSheet(period?: {
       // bagi rata potongan bulan /4 seperti perilaku lama.
       const wk = weeklyLoanMap.get(row.employee_id);
       const w = (n: number) => (wk ? (wk[n] ?? 0) : cicilanPerMinggu);
-      const minggu1 = weeklyBase - w(1);
-      const minggu2 = weeklyBase - w(2);
-      const minggu3 = weeklyBase - w(3) - potonganKontrak;
+      // Override manual (bila ada) menang atas nilai otomatis untuk minggu 1-3.
+      const minggu1 = inputOverridePencairanMinggu1 ?? weeklyBase - w(1);
+      const minggu2 = inputOverridePencairanMinggu2 ?? weeklyBase - w(2);
+      const minggu3 = inputOverridePencairanMinggu3 ?? weeklyBase - w(3) - potonganKontrak;
       const minggu4 = penerimaanBersih - minggu1 - minggu2 - minggu3;
       pencairan = { minggu1, minggu2, minggu3, minggu4 };
     }
@@ -624,6 +644,9 @@ export async function getPenjahitSheet(period?: {
       inputPotonganLainLain: row.raw_override_pinjaman_pribadi !== null ? toNum(row.raw_override_pinjaman_pribadi) : null,
       inputOverrideDenda,
       inputOverrideKerajinan,
+      inputOverridePencairanMinggu1,
+      inputOverridePencairanMinggu2,
+      inputOverridePencairanMinggu3,
     };
 
     // CUTI HAMIL: hanya gaji pokok harian × chDays; komponen & potongan lain = 0.

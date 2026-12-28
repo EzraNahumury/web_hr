@@ -4,6 +4,7 @@ import { getCurrentAdminSession, isPayrollEditor } from "@/lib/auth";
 import {
   setDendaPenjahitOverride,
   setKerajinanPenjahitOverride,
+  setPencairanMingguanPenjahitOverride,
   setPotonganAbsensiOverride,
   setPotonganSp2Override,
   upsertPayrollPeriodOmzet,
@@ -195,7 +196,9 @@ export async function POST(request: Request) {
             ? "save_denda_penjahit"
             : body.action === "save_kerajinan_penjahit"
               ? "save_kerajinan_penjahit"
-              : "save_payroll";
+              : body.action === "save_pencairan_penjahit"
+                ? "save_pencairan_penjahit"
+                : "save_payroll";
 
     if (action === "save_potongan_absensi") {
       const employeeId = Number(body.employeeId);
@@ -259,6 +262,34 @@ export async function POST(request: Request) {
           value === null
             ? `Kerajinan periode ${saved.periodMonth}/${saved.periodYear} dikembalikan ke otomatis.`
             : `Kerajinan periode ${saved.periodMonth}/${saved.periodYear} berhasil diubah.`,
+        saved,
+      });
+    }
+
+    if (action === "save_pencairan_penjahit") {
+      const employeeId = Number(body.employeeId);
+      if (!Number.isInteger(employeeId) || employeeId <= 0) {
+        return NextResponse.json({ message: "Karyawan tidak valid." }, { status: 400 });
+      }
+      // reset=true -> semua minggu kembali otomatis (null). Selain itu, tiap minggu di-parse;
+      // "" / null -> minggu itu otomatis. Minggu 4 TIDAK di-input (selalu sisa).
+      const reset = body.reset === true;
+      const values = reset
+        ? { minggu1: null, minggu2: null, minggu3: null }
+        : {
+            minggu1: parseOverride(body.minggu1),
+            minggu2: parseOverride(body.minggu2),
+            minggu3: parseOverride(body.minggu3),
+          };
+      const saved = await setPencairanMingguanPenjahitOverride(
+        employeeId,
+        periodResult.period,
+        values,
+      );
+      return NextResponse.json({
+        message: reset
+          ? `Pencairan mingguan periode ${saved.periodMonth}/${saved.periodYear} dikembalikan ke otomatis.`
+          : `Pencairan mingguan periode ${saved.periodMonth}/${saved.periodYear} berhasil diubah.`,
         saved,
       });
     }

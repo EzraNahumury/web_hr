@@ -510,6 +510,24 @@ export async function ensurePayrollSupportTables(connection?: QueryExecutor) {
     }
   }
 
+  // Override pencairan mingguan penjahit (Minggu 1-3) — HANYA periode ini (tidak di-clone).
+  // Minggu 4 selalu dihitung otomatis = sisa, jadi tidak perlu kolom override.
+  for (const col of [
+    "override_pencairan_minggu1",
+    "override_pencairan_minggu2",
+    "override_pencairan_minggu3",
+  ]) {
+    try {
+      await executor.query(
+        `ALTER TABLE payroll_employee_input ADD COLUMN ${col} DECIMAL(14,2) NULL DEFAULT NULL`,
+      );
+    } catch (err: unknown) {
+      if (getMysqlErrorCode(err) !== "ER_DUP_FIELDNAME") {
+        console.error(`Migration warning for ${col}:`, err);
+      }
+    }
+  }
+
   // is_manual = 1 bila baris ini disimpan MANUAL oleh admin (form payroll); 0 bila hasil
   // clone antar periode. Dipakai untuk carry Gaji Kontrak ke periode berikutnya secara andal
   // (clone tidak ikut nge-bump seperti updated_at).
@@ -1525,6 +1543,41 @@ export async function setKerajinanPenjahitOverride(
       ON DUPLICATE KEY UPDATE override_kerajinan = VALUES(override_kerajinan)
     `,
     [payrollId, employeeId, value],
+  );
+
+  return { payrollId, employeeId, periodMonth: period.month, periodYear: period.year };
+}
+
+// Override Pencairan Mingguan penjahit (Minggu 1-3) — HANYA periode ini. Tiap minggu bisa null
+// (kembali otomatis). Minggu 4 tidak di-override: selalu = sisa (penerimaan bersih - m1 - m2 - m3)
+// sehingga total pencairan dijamin sama dengan take home pay.
+export async function setPencairanMingguanPenjahitOverride(
+  employeeId: number,
+  period: { month: number; year: number },
+  values: { minggu1: number | null; minggu2: number | null; minggu3: number | null },
+) {
+  await ensurePayrollSupportTables();
+
+  const [payrollRows] = await pool.query<(RowDataPacket & { id: number })[]>(
+    `SELECT id FROM payroll WHERE karyawan_id = ? AND periode_bulan = ? AND periode_tahun = ? LIMIT 1`,
+    [employeeId, period.month, period.year],
+  );
+  const payrollId = payrollRows[0]?.id;
+  if (!payrollId) {
+    throw new Error("Data payroll periode ini belum ada untuk karyawan tersebut.");
+  }
+
+  await pool.query(
+    `
+      INSERT INTO payroll_employee_input
+        (payroll_id, karyawan_id, override_pencairan_minggu1, override_pencairan_minggu2, override_pencairan_minggu3)
+      VALUES (?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        override_pencairan_minggu1 = VALUES(override_pencairan_minggu1),
+        override_pencairan_minggu2 = VALUES(override_pencairan_minggu2),
+        override_pencairan_minggu3 = VALUES(override_pencairan_minggu3)
+    `,
+    [payrollId, employeeId, values.minggu1, values.minggu2, values.minggu3],
   );
 
   return { payrollId, employeeId, periodMonth: period.month, periodYear: period.year };
