@@ -9,7 +9,7 @@ import {
 } from "@/lib/loans";
 import { ensureReimbursementSchema } from "@/lib/reimbursements";
 import { isSalesNasionalRole } from "@/lib/sales-roles";
-import { PAYROLL_OMZET_BONUS_RATE } from "@/lib/payroll-constants";
+import { PAYROLL_OMZET_BONUS_RATE, LEMBUR_SHIFT_BONUS_HOURS } from "@/lib/payroll-constants";
 
 type PayrollEmployeeOptionRow = RowDataPacket & {
   employee_id: number;
@@ -1107,10 +1107,11 @@ export async function upsertPayrollFromForm(payload: PayrollFormPayload, period?
     };
 
     // Lembur snapshot HARUS sama dengan perhitungan live di payroll-summary.ts: dua sumber —
-    // (1) pengajuan lembur yang di-approve, (2) absensi dengan shift AKTUAL = 'lembur' (jam − 8j,
-    // bulat 30 menit). Sumber #2 memakai shift yang tercatat saat check-in (absensi.shift), BUKAN
-    // shift rencana bagan jadwal. Dedupe per tanggal: tanggal sama ambil TERBESAR dari kedua sumber
-    // (hindari dobel bila satu lembur diinput dua cara); tanggal berbeda dijumlah.
+    // (1) pengajuan lembur yang di-approve (jam eksplisit), (2) absensi dengan shift AKTUAL = 'lembur'
+    // = FLAT 2 jam/hari (LEMBUR_SHIFT_BONUS_HOURS, bukan dari selisih jam). Sumber #2 memakai shift
+    // yang tercatat saat check-in (absensi.shift), BUKAN shift rencana bagan jadwal. Dedupe per
+    // tanggal: tanggal sama ambil TERBESAR dari kedua sumber (hindari dobel bila satu lembur diinput
+    // dua cara); tanggal berbeda dijumlah.
     const [[lemburApprovedRows], [absensiLemburRows]] = await Promise.all([
       connection.query<(RowDataPacket & { tanggal_iso: string; total_jam: string | null })[]>(
         `
@@ -1126,14 +1127,13 @@ export async function upsertPayrollFromForm(payload: PayrollFormPayload, period?
       connection.query<(RowDataPacket & { tanggal_iso: string; total_jam: string | null })[]>(
         `
           SELECT DATE_FORMAT(a.tanggal, '%Y-%m-%d') AS tanggal_iso,
-                 SUM(FLOOR(GREATEST(TIMESTAMPDIFF(MINUTE, a.jam_masuk, a.jam_pulang) - 480, 0) / 30) * 30) / 60 AS total_jam
+                 ${LEMBUR_SHIFT_BONUS_HOURS} AS total_jam
           FROM absensi a
           WHERE a.karyawan_id = ?
             AND a.tanggal BETWEEN ? AND ?
             AND a.status_absensi = 'hadir'
             AND a.shift = 'lembur'
             AND a.jam_masuk IS NOT NULL
-            AND a.jam_pulang IS NOT NULL
           GROUP BY a.tanggal
         `,
         [payload.employeeId, range.startSql, range.endSql],
